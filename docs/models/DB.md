@@ -60,6 +60,15 @@ flux of the spectrum falls from 1.018 to 1.0025 σT⁴ (refinement 4) and
 agrees with depth refinement 1 to 0.2%. The UV and optical flux drop by
 3.7% and 1.5%. These cool models take about 50% longer.
 
+At the top of the convection zone the Newton tangent of the ML2 flux is zero
+on the radiative side of the onset, so an energy solve can sit just
+subadiabatic with its trust region shrinking (cold 7500 K, log g = 6.5).
+Once the all-depth flux is within tolerance, a rejected Newton direction or a
+step that needed a line-search factor below one half is followed by a
+proposal from a cheap energy model that keeps the ML2 law exact in the
+convective-element velocity. That proposal cannot certify stationarity; the
+certificate still needs a measured Newton correction.
+
 ## Physics
 
 ### Warm DBs
@@ -149,6 +158,11 @@ The dense-helium physics:
   collision-induced absorption
   ([Kowalski 2014](https://doi.org/10.1051/0004-6361/201424242)). Rayleigh
   scattering with the fluid structure factor. No refraction.
+
+The independent audit of a dense model integrates the cell energy on 8000
+log-spaced wavelengths to 10⁹ Å plus thermal-Doppler-resolving samples around
+every helium line in its opacity. Without those samples the 7200 K surface
+cell of DB 10000/9.0 showed a spurious 0.35% energy defect.
 
 Details are in the
 [dense-db development note](../development/history/dense-db-v6-2026-10-22.md).
