@@ -62,3 +62,28 @@ def test_audit_rejects_metadata_structure_and_request_disagreement():
     with pytest.raises(ValueError, match='temperature'):
         saved_parameters(meta, saved, 6000.)
     assert saved_parameters({'atmosphere':{}}, {}, 5000., expected_logg=8.) == (5000.,8.)
+
+
+def test_audit_line_core_grid_integrates_a_thermal_doppler_core():
+    import numpy as np
+    from wd_spectra._cool.audit_dense_spectrum import with_resolved_line_cores
+    from wd_spectra.constants import BOLTZMANN, HELIUM_MASS, LIGHT_SPEED
+    from wd_spectra.helium import HELIUM_I_LINES
+    from wd_spectra._compat import trapezoid
+
+    temperature = 7200.0
+    geometric = np.geomspace(100.0, 1e9, 8000)
+    resolved, added = with_resolved_line_cores(geometric, temperature)
+    assert added > 0 and np.all(np.diff(resolved) > 0)
+    assert np.all(np.isin(geometric, resolved))
+    errors = []
+    for line in HELIUM_I_LINES:
+        center = line.wavelength_vacuum_angstrom
+        width = np.sqrt(2 * BOLTZMANN * temperature / HELIUM_MASS) / LIGHT_SPEED * center
+        def area(wave):
+            return trapezoid(np.exp(-((wave - center) / width) ** 2), wave) / (np.sqrt(np.pi) * width)
+        errors.append((abs(area(resolved) - 1), abs(area(geometric) - 1)))
+    errors = np.array(errors)
+    assert np.max(errors[:, 0]) < 1e-2
+    # The geometric audit grid alone misses or overweights the cores.
+    assert np.median(errors[:, 1]) > 0.1

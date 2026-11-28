@@ -58,6 +58,28 @@ def coupled_linear_source(tau, planck, absorption, scattering, n_angle=4, chunk_
     return source
 
 
+def with_resolved_line_cores(wave, minimum_temperature):
+    """Add Doppler-resolving samples around every line in ``pure_helium_opacities``.
+
+    At the cool, thin surface of a dense DB a He I core is a ~0.1 A thermal
+    Doppler profile. A geometric grid with dln(lambda)=0.002 rarely samples
+    one, so a top-cell energy integral over it misses most of the line
+    opacity the audit itself includes, and its value changes sign as the
+    grid is refined. The added offsets run from a tenth of the Doppler
+    width at the coolest structure temperature out to 5 A.
+    """
+    from wd_spectra.atmosphere import _resolved_line_core_wavelengths
+    from wd_spectra.constants import HELIUM_MASS
+    from wd_spectra.helium_impact import HELIUM_I_IMPACT_LINES
+    centers = [line.wavelength_vacuum_angstrom for line in (
+        *helium.HELIUM_I_LINES, *HELIUM_I_IMPACT_LINES, *helium.HELIUM_I_RESONANCE_LINES,
+        *helium.HELIUM_II_LINES)]
+    cores = _resolved_line_core_wavelengths(centers, minimum_temperature, HELIUM_MASS)
+    cores = cores[(cores > wave[0]) & (cores < wave[-1])]
+    combined = np.unique(np.concatenate((wave, cores)))
+    return combined, int(combined.size - wave.size)
+
+
 def pure_helium_opacities(atmosphere, wave, *, lines=True):
     from wd_spectra.models import ModelData
     from wd_spectra.models.stellar import _helium_tables
@@ -99,6 +121,8 @@ def main():
     parser.add_argument('--maximum-wavelength', type=float, default=1e7)
     parser.add_argument('--expected-logg', type=float,
         help='reject an atmosphere whose recorded gravity differs from the request')
+    parser.add_argument('--resolve-line-cores', action='store_true',
+        help='add thermal-Doppler-resolving samples around every line in the audit opacity')
     args = parser.parse_args()
     if args.output.exists():
         raise ValueError('refusing to overwrite spectrum audit')
@@ -127,6 +151,9 @@ def main():
         density = saved['experimental_density']
         column_mass = saved['experimental_column_mass']
     wave = np.geomspace(100., args.maximum_wavelength, args.wavelength_count)
+    line_core_count = 0
+    if args.resolve_line_cores:
+        wave, line_core_count = with_resolved_line_cores(wave, float(np.min(temperature)))
     from .heminus_join import heminus_join_scope,METADATA_KEY,HARD_JOIN
     join_policy=meta['atmosphere'].get(METADATA_KEY,HARD_JOIN)
     with heminus_join_scope(join_policy),atomic_dense_experiment(runner, model, opacity_factory=model.opacity_factory):
@@ -178,6 +205,7 @@ def main():
         save('linear-four-sweeps', emergent_flux(depths, source, n_angle=4), source,
              radiation_field(depths, source, n_angle=4))
     if (args.wavelength_count == 4000 and args.maximum_wavelength==1e7 and not np.any(flat)
+            and not args.resolve_line_cores
             and not meta['atmosphere'].get('experimental_spectrum_transfer')):
         previous = np.loadtxt(args.run_directory/'experimental-spectrum.txt')
         np.testing.assert_allclose(previous[:, 0], wave, rtol=1e-14)
@@ -227,7 +255,10 @@ def main():
         independent_source_equation_verified=source_pass,validated_full_physics=False,
         structure_maximum_wavelength_angstrom=original_maximum,
         independent_maximum_wavelength_angstrom=args.maximum_wavelength,
-        independent_wavelength_count=args.wavelength_count,independent_angles=args.angles,
+        independent_wavelength_count=int(wave.size),independent_angles=args.angles,
+        independent_geometric_wavelength_count=args.wavelength_count,
+        independent_line_cores_resolved=bool(args.resolve_line_cores),
+        independent_line_core_wavelength_count=int(line_core_count),
         interaction_table_sha256=model.sha256)
     qualification[METADATA_KEY]=join_policy
     (args.output/'qualification.json').write_text(json.dumps(qualification,indent=2)+'\n')

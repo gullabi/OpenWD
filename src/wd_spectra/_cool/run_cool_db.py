@@ -40,7 +40,8 @@ def commands(temperature, output, interaction_table, *, logg=8., dense_heminus_f
         "--expected-logg", str(logg),
         str(output / str(temperature)), "--interaction-table", str(Path(interaction_table).resolve()),
         "--output", str(output / "audit" / str(temperature)), "--wavelength-count", "8000",
-        "--maximum-wavelength", "1e9", "--angles", "8", "16", "--skip-linear"] + heminus
+        "--maximum-wavelength", "1e9", "--angles", "8", "16", "--skip-linear",
+        "--resolve-line-cores"] + heminus
     return common, audit
 
 
