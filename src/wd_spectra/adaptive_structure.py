@@ -313,6 +313,19 @@ class _PreconditionerFluxHandoff:
         }
 
 
+def _merged_onset_metadata(enabled, builders):
+    records = [builder.metadata() for builder in builders]
+    return dict(
+        enabled=bool(enabled),
+        energy_solves=len(records),
+        proposals=sum(r["proposals"] for r in records),
+        after_rejected_direction=sum(r["after_rejected_direction"] for r in records),
+        after_backtracked_step=sum(r["after_backtracked_step"] for r in records),
+        inner_failures=sum(r["inner_failures"] for r in records),
+        last_records=tuple(record for r in records for record in r["records"])[-8:],
+    )
+
+
 def solve_adaptive_lte_structure(
     seed: Atmosphere,
     wavelength: FloatArray,
@@ -345,6 +358,7 @@ def solve_adaptive_lte_structure(
     use_adiabatic_asymptotic_conditioning: bool = False,
     use_initial_bolometric_rescaling: bool = True,
     use_convective_trial_correction: bool = False,
+    use_ml2_onset_proposals: bool = False,
     compute_local_energy_response: bool = False,
     reuse_material_probe_rosseland: bool = False,
     enforce_local_energy_balance: bool = False,
@@ -391,6 +405,12 @@ def solve_adaptive_lte_structure(
     ``use_convective_trial_correction`` is an experimental, disabled-by-default
     repair of overcarrying ML2 trial gradients. It does not cap evaluated
     fluxes or bypass any acceptance or final physical convergence tests.
+    ``use_ml2_onset_proposals`` lets the local-energy completion solves
+    replace a Newton direction, after the solver has measured that its
+    linear model failed at the anchor, by a proposal that keeps the ML2
+    convective onset nonlinear (see :mod:`wd_spectra._ml2_onset_proposal`).
+    Such proposals never certify stationarity; residuals, tolerances and
+    acceptance tests are unchanged.
     ``compute_local_energy_response`` adds a direct thermal-energy tangent
     to the evaluation payload for explicitly requested research formulations.
     It is off by default and does not change the residual equations.
@@ -532,6 +552,8 @@ def solve_adaptive_lte_structure(
         raise ValueError("initial bolometric rescaling flag must be boolean")
     if not isinstance(use_convective_trial_correction, bool):
         raise ValueError("convective trial correction flag must be boolean")
+    if not isinstance(use_ml2_onset_proposals, bool):
+        raise ValueError("ML2 onset proposal flag must be boolean")
     if not isinstance(compute_local_energy_response, bool):
         raise ValueError("local energy response flag must be boolean")
     if not isinstance(use_precision_polish, bool):
@@ -2145,6 +2167,23 @@ def solve_adaptive_lte_structure(
     measure_stationarity = bool(
         temperature_tolerance <= nonlinear_options["maximum_trust_radius"]
     )
+    onset_proposal_builders = []
+
+    def energy_direction_options(callback):
+        """Step builder (and observing callback) for a local-energy solve."""
+        from ._thermal_conditioning import equilibrated_direction
+
+        def newton_direction(state, ev, jac, radius):
+            return equilibrated_direction(jac, ev.residual)
+
+        if not use_ml2_onset_proposals or mixing_length_alpha is None:
+            return dict(step_builder=newton_direction)
+        from ._ml2_onset_proposal import OnsetProposalBuilder
+
+        builder = OnsetProposalBuilder(newton_direction)
+        onset_proposal_builders.append(builder)
+        return dict(step_builder=builder, callback=builder.observe(callback))
+
     nonlinear_evaluator = evaluate_state
     if energy_completion_active:
         from ._thermal_conditioning import (
@@ -2165,9 +2204,7 @@ def solve_adaptive_lte_structure(
             # Frozen row weights are renewed with each tangent. Secants
             # between differently weighted residuals cannot update that J.
             broyden_updates=False,
-            step_builder=lambda state, ev, jac, radius: equilibrated_direction(
-                jac, ev.residual
-            ),
+            **energy_direction_options(report_iteration),
         )
         nonlinear_evaluator = frozen_energy_evaluator(evaluate_state)
     if use_convective_trial_correction and mixing_length_alpha is not None:
@@ -2487,9 +2524,7 @@ def solve_adaptive_lte_structure(
         energy_options.update(
             jacobian_refresh_interval=1,
             broyden_updates=False,
-            step_builder=lambda state, ev, jac, radius: equilibrated_direction(
-                jac, ev.residual
-            ),
+            **energy_direction_options(report_iteration),
         )
         result = solve_trust_region_newton(
             completion_state,
@@ -2590,6 +2625,9 @@ def solve_adaptive_lte_structure(
         ),
         "convective_trial_correction_proposals": int(
             convective_trial_correction_count
+        ),
+        "ml2_onset_proposal": _merged_onset_metadata(
+            use_ml2_onset_proposals, onset_proposal_builders
         ),
         "adaptive_structure_driver": "shared-lte",
         "local_energy_enforcement_requested": enforce_local_energy_balance,

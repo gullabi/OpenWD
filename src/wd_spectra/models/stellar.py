@@ -1205,6 +1205,10 @@ def compute_db(
                 # The column-mass nodes come from the gray seed's tau(m); the
                 # relaxed He- free-free opacity moves them below the photosphere.
                 remesh_depth_concentration=config.photospheric_depth_concentration,
+                # A Newton step from a just-subadiabatic interface cannot see
+                # the ML2 onset; after a measured linear-model failure the
+                # energy solve proposes from the onset-nonlinear model.
+                use_ml2_onset_proposals=True,
             )
         else:
             discretization_options = {}
