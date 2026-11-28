@@ -322,6 +322,9 @@ def _merged_onset_metadata(enabled, builders):
         after_rejected_direction=sum(r["after_rejected_direction"] for r in records),
         after_backtracked_step=sum(r["after_backtracked_step"] for r in records),
         inner_failures=sum(r["inner_failures"] for r in records),
+        failures_outside_flux_balance=sum(
+            r["failures_outside_flux_balance"] for r in records
+        ),
         last_records=tuple(record for r in records for record in r["records"])[-8:],
     )
 
@@ -2180,7 +2183,9 @@ def solve_adaptive_lte_structure(
             return dict(step_builder=newton_direction)
         from ._ml2_onset_proposal import OnsetProposalBuilder
 
-        builder = OnsetProposalBuilder(newton_direction)
+        builder = OnsetProposalBuilder(
+            newton_direction, flux_tolerance=flux_tolerance
+        )
         onset_proposal_builders.append(builder)
         return dict(step_builder=builder, callback=builder.observe(callback))
 

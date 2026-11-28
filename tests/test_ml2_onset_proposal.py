@@ -128,3 +128,37 @@ def test_onset_proposals_drive_a_blind_onset_solve_and_never_certify():
     # Stationarity is measured by a Newton proposal, never a limited one.
     assert not limited[-1]
     assert abs(onset_residual(result.state[0])) < 1e-6
+
+
+def test_onset_proposal_requires_converged_all_depth_flux():
+    from types import SimpleNamespace
+    from wd_spectra.constants import STEFAN_BOLTZMANN
+
+    calls = []
+
+    def base(state, ev, jac, radius):
+        calls.append("base")
+        return np.zeros_like(state)
+
+    def onset_direction(state, ev, radius):
+        calls.append("onset")
+        return np.zeros_like(state), dict(
+            trust_radius=radius, inner_evaluations=1, inner_status=1,
+            model_residual_maximum=0.0, maximum_log_temperature_step=0.0)
+
+    target = STEFAN_BOLTZMANN * 8000.0**4
+    def evaluation(flux_error):
+        return NonlinearEvaluation(np.zeros(3), None, dict(
+            atmosphere=SimpleNamespace(effective_temperature=8000.0),
+            total_flux_interface=target * (1.0 + np.array([0.0, flux_error, 0.0]))))
+
+    builder = OnsetProposalBuilder(base, onset_direction=onset_direction, flux_tolerance=3e-3)
+    state = np.zeros(3)
+    far = evaluation(0.5)
+    builder(state, far, None, 0.04)
+    # A rejected direction far from flux balance keeps the Newton direction.
+    assert not isinstance(builder(state, far, None, 0.01), NonlinearProposal)
+    near = evaluation(1e-3)
+    assert isinstance(builder(state, near, None, 0.0025), NonlinearProposal)
+    assert calls == ["base", "base", "onset"]
+    assert builder.metadata()["failures_outside_flux_balance"] == 1

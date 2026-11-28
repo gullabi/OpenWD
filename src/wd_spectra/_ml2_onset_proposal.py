@@ -20,9 +20,16 @@ and line-searches the proposal on the full equations.
 has measured a failure of the linear model at the anchor: a rejected
 direction (the builder is called again at an unchanged state), or an accepted
 step that needed a line-search factor below one half, for which the legacy
-trust update itself halves the radius. Every other proposal is the caller's
-base direction. The nonlinear proposal is marked ``limited``, so it can
-never certify stationarity; that still requires a measured base proposal.
+trust update itself halves the radius. It also requires the all-depth
+total-flux residual at the anchor to be within the flux tolerance already.
+That is the collapse signature (only the local energy at the onset remains),
+and it is where a model with linearized transfer is accurate. Far from flux
+balance the cheap model's proposals are poor, and alternating them with
+rejected Newton directions slows or derails solves that the Newton
+direction completes on its own (cold DB 10000/8 and 7500/6, 2026-11-28).
+Every other proposal is the caller's base direction. The nonlinear proposal
+is marked ``limited``, so it can never certify stationarity; that still
+requires a measured base proposal.
 """
 
 from __future__ import annotations
@@ -81,9 +88,12 @@ class OnsetProposalBuilder:
         base: Callable[[np.ndarray, object, np.ndarray, float], object],
         *,
         onset_direction: Callable = ml2_onset_direction,
+        flux_tolerance: float | None = None,
     ):
         self._base = base
         self._onset_direction = onset_direction
+        self._flux_tolerance = flux_tolerance
+        self.flux_gated = 0
         self._anchor: np.ndarray | None = None
         self._backtracked = False
         self.records: list[dict] = []
@@ -104,6 +114,9 @@ class OnsetProposalBuilder:
         trigger = rejected or self._backtracked
         self._anchor = np.array(state, copy=True)
         self._backtracked = False
+        if trigger and not self._flux_balanced(evaluation):
+            self.flux_gated += 1
+            trigger = False
         if not trigger:
             return self._base(state, evaluation, jacobian, radius)
         try:
@@ -123,9 +136,20 @@ class OnsetProposalBuilder:
         )
         return NonlinearProposal(step, limited=True)
 
+    def _flux_balanced(self, evaluation):
+        if self._flux_tolerance is None:
+            return True
+        from .constants import STEFAN_BOLTZMANN
+
+        payload = evaluation.payload
+        target = STEFAN_BOLTZMANN * payload["atmosphere"].effective_temperature ** 4
+        total = np.asarray(payload["total_flux_interface"], dtype=np.float64)
+        return bool(np.max(np.abs(total / target - 1.0)) < self._flux_tolerance)
+
     def metadata(self):
         return dict(
             proposals=len(self.records),
+            failures_outside_flux_balance=self.flux_gated,
             after_rejected_direction=sum(r["reason"] == "rejected-direction" for r in self.records),
             after_backtracked_step=sum(r["reason"] == "backtracked-step" for r in self.records),
             inner_failures=len(self.failures),
