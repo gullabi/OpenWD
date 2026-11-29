@@ -2003,6 +2003,15 @@ def compute_dz(
             restart_after_deepening=True,
             deepening_pressure_factor=_DZ_DEEPENING_PRESSURE_FACTOR,
             early_deepening_escape_limit=_DZ_EARLY_DEEPENING_ESCAPE_LIMIT,
+            # Cool, metal-poor helium: the gray seed's deep layers are far too
+            # hot and opaque (bottom barely below the photosphere, first-phase
+            # escape 0.42 at 8000 K, log g 7, Ca/He -12), and the convection is
+            # so efficient that its flux-carrying superadiabatic excess
+            # (~2e-4) is below the temperature tolerance, so the direct ML2
+            # flux rows are ill-conditioned (REOS3 nabla_ad varies with T).
+            # Seed on the adiabat and use the equivalent gradient rows there.
+            convective_seed=True,
+            use_adiabatic_asymptotic_conditioning=True,
         )
     assert atmosphere is not None
     if relax_atmosphere:

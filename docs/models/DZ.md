@@ -154,6 +154,16 @@ The remaining fields are numerical controls. Keep their defaults.
   weighted Lyα up to ten times its area. In PG 1225-079 (10,800 K, log H/He =
   −4.05) this resolves 58 lines, moves the Lyα core by 0.5% and the Ca II H/K
   cores by 0.2%, and the model converges faster (1.6 → 1.3 h).
+- **Cold start.** Below Rosseland depth one the gray seed is replaced by the
+  Schwarzschild-limited (adiabatic) structure of the same EOS, down to the
+  material's own Rosseland depth 100. The gray law would heat those layers
+  until He⁻ free–free and He bound–free opacity end the seed barely below
+  the photosphere. Helium convection is so efficient that the superadiabatic
+  excess carrying the flux is below the temperature tolerance; at such
+  interfaces the solver imposes the equivalent local ML2-gradient equation,
+  as for cool DAs. Certification still uses the actual total flux. Together
+  these make cool, metal-poor DZs (8000–9000 K, log Ca/He = −12) converge
+  from a cold start; before 2026-11-28 they stalled.
 
 ### Hydrogen hosts (DAZ)
 

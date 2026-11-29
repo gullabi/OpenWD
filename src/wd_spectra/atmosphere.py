@@ -390,30 +390,27 @@ _CONVECTIVE_SEED_MAXIMUM_PRESSURE_FACTOR = 1.0e4
 _CONVECTIVE_SEED_FIXED_POINT_PASSES = 12
 
 
-def _convective_hydrogen_seed(gray, tau_max, eos_options, h2_h2_cia_table):
-    """Schwarzschild-limited replacement of a gray hydrogen seed below tau = 1.
+def _schwarzschild_limited_deep_seed(
+    tau, pressure, temperature, gravity, tau_max, adiabatic, rosseland_at
+):
+    """Gray seed layers below Rosseland depth one on the convective gradient.
 
-    Returns ``None`` when the gray seed is convectively stable at depth one.
+    ``adiabatic(T, P)`` and ``rosseland_at(T, P)`` return the adiabatic
+    gradient and the Rosseland-mean opacity of the seed material.  When the
+    gray gradient is unstable at depth one, the temperature below it follows
+    dlnT/dlnP = min(gray, adiabatic) in pressure until the material's own
+    Rosseland depth reaches ``tau_max`` (never shallower in mass than the gray
+    seed), and those layers are spaced uniformly in log pressure.  Returns the
+    new optical depth, pressure and temperature arrays, or ``None`` when the
+    gray seed is convectively stable there.
     """
-    from .eos import hummer_mihalas_hydrogen_thermodynamics
-    from .opacity import rosseland_mean_hydrogen_continuum_opacity
 
-    tau, pressure, temperature = (
-        gray.rosseland_optical_depth, gray.gas_pressure, gray.temperature
-    )
     start = int(np.searchsorted(tau, 1.0))
     new_layers = pressure.size - 1 - start
     if new_layers < 2:
         return None
     log_pressure = np.log(pressure)
     gray_gradient = np.gradient(np.log(temperature), log_pressure)
-
-    def adiabatic(temp, press):
-        state = hummer_mihalas_hydrogen_thermodynamics(
-            np.atleast_1d(temp), np.atleast_1d(press), **eos_options
-        )
-        return np.asarray(state.adiabatic_temperature_gradient, dtype=float).ravel()
-
     if not gray_gradient[start] > adiabatic(temperature[start], pressure[start])[0]:
         return None
     steps = int(np.ceil(
@@ -439,6 +436,42 @@ def _convective_hydrogen_seed(gray, tau_max, eos_options, h2_h2_cia_table):
         fine_log_t = updated
         if change < 1.0e-4:
             break
+    fine_p, fine_t = np.exp(fine_log_p), np.exp(fine_log_t)
+    kappa = rosseland_at(fine_t, fine_p)
+    fine_tau = tau[start] + np.r_[0.0, np.cumsum(
+        0.5 * (kappa[1:] + kappa[:-1]) * np.diff(fine_p) / gravity
+    )]
+    bottom = (
+        float(np.interp(np.log(tau_max), np.log(fine_tau), fine_log_p))
+        if fine_tau[-1] >= tau_max else fine_log_p[-1]
+    )
+    # Never shallower in mass than the gray seed.
+    bottom = max(bottom, log_pressure[-1])
+    deep_log_p = np.linspace(log_pressure[start], bottom, new_layers + 1)[1:]
+    new_pressure = np.r_[pressure[: start + 1], np.exp(deep_log_p)]
+    new_temperature = np.r_[
+        temperature[: start + 1], np.exp(np.interp(deep_log_p, fine_log_p, fine_log_t))
+    ]
+    new_tau = np.r_[
+        tau[: start + 1],
+        np.exp(np.interp(deep_log_p, fine_log_p, np.log(fine_tau))),
+    ]
+    return new_tau, new_pressure, new_temperature
+
+
+def _convective_hydrogen_seed(gray, tau_max, eos_options, h2_h2_cia_table):
+    """Schwarzschild-limited replacement of a gray hydrogen seed below tau = 1.
+
+    Returns ``None`` when the gray seed is convectively stable at depth one.
+    """
+    from .eos import hummer_mihalas_hydrogen_thermodynamics
+    from .opacity import rosseland_mean_hydrogen_continuum_opacity
+
+    def adiabatic(temp, press):
+        state = hummer_mihalas_hydrogen_thermodynamics(
+            np.atleast_1d(temp), np.atleast_1d(press), **eos_options
+        )
+        return np.asarray(state.adiabatic_temperature_gradient, dtype=float).ravel()
 
     def material(temp, press):
         eos = hummer_mihalas_hydrogen_lte(temp, press, **eos_options)
@@ -457,27 +490,17 @@ def _convective_hydrogen_seed(gray, tau_max, eos_options, h2_h2_cia_table):
             hydrogen_lte_state=eos,
         )
 
-    fine_p, fine_t = np.exp(fine_log_p), np.exp(fine_log_t)
-    _, fine = material(fine_t, fine_p)
-    kappa = rosseland_mean_hydrogen_continuum_opacity(fine, h2_h2_cia_table=h2_h2_cia_table)
-    fine_tau = tau[start] + np.r_[0.0, np.cumsum(
-        0.5 * (kappa[1:] + kappa[:-1]) * np.diff(fine_p) / gray.gravity
-    )]
-    bottom = (
-        float(np.interp(np.log(tau_max), np.log(fine_tau), fine_log_p))
-        if fine_tau[-1] >= tau_max else fine_log_p[-1]
+    def rosseland_at(temp, press):
+        _, fine = material(temp, press)
+        return rosseland_mean_hydrogen_continuum_opacity(fine, h2_h2_cia_table=h2_h2_cia_table)
+
+    deep = _schwarzschild_limited_deep_seed(
+        gray.rosseland_optical_depth, gray.gas_pressure, gray.temperature,
+        gray.gravity, tau_max, adiabatic, rosseland_at,
     )
-    # Never shallower in mass than the gray seed.
-    bottom = max(bottom, log_pressure[-1])
-    deep_log_p = np.linspace(log_pressure[start], bottom, new_layers + 1)[1:]
-    new_pressure = np.r_[pressure[: start + 1], np.exp(deep_log_p)]
-    new_temperature = np.r_[
-        temperature[: start + 1], np.exp(np.interp(deep_log_p, fine_log_p, fine_log_t))
-    ]
-    new_tau = np.r_[
-        tau[: start + 1],
-        np.exp(np.interp(deep_log_p, fine_log_p, np.log(fine_tau))),
-    ]
+    if deep is None:
+        return None
+    new_tau, new_pressure, new_temperature = deep
     eos, provisional = material(new_temperature, new_pressure)
     provisional = replace(provisional, rosseland_optical_depth=new_tau)
     return (
@@ -1034,6 +1057,7 @@ def helium_continuum_atmosphere(
     metal_occupation_probability_partitions: bool = False,
     helium_reos3_table: HeliumREOS3Table | None = None,
     depth_concentration: float = 0.0,
+    convective_seed: bool = False,
 ) -> Atmosphere:
     """Gray-temperature He atmosphere with a physical pressure scale.
 
@@ -1042,10 +1066,23 @@ def helium_continuum_atmosphere(
     hydrostatic integration.  Metal lines are intentionally omitted from this
     Rosseland-mean seed; their structural blanketing belongs in the subsequent
     non-gray radiative-equilibrium calculation.
+
+    ``convective_seed=True`` applies the hydrogen seed's Schwarzschild-limited
+    construction below Rosseland depth one when the gray gradient is unstable
+    there, with this seed's EOS and continuum opacity.  In cool helium the
+    gray law heats the deep layers until He- free-free and He bound-free
+    opacity grow by orders of magnitude, so the gray seed's tau_max = 100 lies
+    barely below the photosphere: at 8000 K, log g = 7 all layers below depth
+    one share 30 per cent of the pressure, at up to three times the
+    convective temperature. Stable gray seeds are returned unchanged.
     """
 
     if (metal_database is None) != (metal_abundances is None):
         raise ValueError("metal_database and metal_abundances must be supplied together")
+    if not isinstance(convective_seed, bool):
+        raise TypeError("convective_seed must be boolean")
+    if convective_seed and log_hydrogen_abundance is not None and metal_database is None:
+        raise ValueError("the convective helium seed requires a helium or metal-polluted helium host")
     if log_hydrogen_abundance is not None and metal_database is None:
         return hydrogen_helium_continuum_atmosphere(
             effective_temperature,
@@ -1078,24 +1115,25 @@ def helium_continuum_atmosphere(
     tau = seed.rosseland_optical_depth
     temperature = seed.temperature
 
-    def opacity_at(temp: float, pressure: float) -> float:
+    def material_opacity(temp: FloatArray, pressure: FloatArray) -> FloatArray:
+        size = temp.size
         eos = (
             hummer_mihalas_helium_lte(
-                np.asarray([temp]), np.asarray([pressure]),
+                temp, pressure,
                 neutral_radius_scale=neutral_radius_scale,
                 correlated_microfields=correlated_microfields,
             )
             if helium_reos3_table is None
             else hummer_mihalas_helium_lte_with_reos3(
-                np.asarray([temp]), np.asarray([pressure]), helium_reos3_table,
+                temp, pressure, helium_reos3_table,
                 neutral_radius_scale=neutral_radius_scale,
                 correlated_microfields=correlated_microfields,
             )
         )
         point = Atmosphere(
-            float(effective_temperature), float(logg), np.ones(1),
-            np.asarray([pressure / gravity]), np.asarray([temp]),
-            np.asarray([pressure]), eos.mass_density, np.zeros(1), np.zeros(1),
+            float(effective_temperature), float(logg), np.ones(size),
+            pressure / gravity, temp,
+            pressure, eos.mass_density, np.zeros(size), np.zeros(size),
             eos.electron_density, {}, helium_lte_state=eos,
         )
         if metal_database is not None and metal_abundances is not None:
@@ -1114,15 +1152,19 @@ def helium_continuum_atmosphere(
                 log_hydrogen_abundance=log_hydrogen_abundance,
             )
             point = atmosphere_with_metal_electrons(point, metal_state)
-        return float(
+        return np.asarray(
             rosseland_mean_helium_continuum_opacity(
                 point,
                 n_frequency=rosseland_frequency_points,
                 include_helium_dimer_ion=include_helium_dimer_ion,
                 include_helium_three_body_cia=include_helium_three_body_cia,
                 include_rydberg_bound_free=include_rydberg_bound_free,
-            )[0]
+            ),
+            dtype=np.float64,
         )
+
+    def opacity_at(temp: float, pressure: float) -> float:
+        return float(material_opacity(np.asarray([temp]), np.asarray([pressure]))[0])
 
     def solve_increment(previous: float, delta_tau: float, temp: float) -> float:
         target = gravity * delta_tau
@@ -1145,6 +1187,24 @@ def helium_continuum_atmosphere(
             float(pressure[depth - 1]), float(tau[depth] - tau[depth - 1]),
             float(0.5 * (temperature[depth] + temperature[depth - 1])),
         )
+    convective = None
+    if convective_seed:
+        from .eos import hummer_mihalas_helium_thermodynamics
+
+        def adiabatic(temp, press):
+            state = hummer_mihalas_helium_thermodynamics(
+                np.atleast_1d(temp), np.atleast_1d(press),
+                neutral_radius_scale=neutral_radius_scale,
+                correlated_microfields=correlated_microfields,
+                helium_reos3_table=helium_reos3_table,
+            )
+            return np.asarray(state.adiabatic_temperature_gradient, dtype=float).ravel()
+
+        convective = _schwarzschild_limited_deep_seed(
+            tau, pressure, temperature, gravity, tau_max, adiabatic, material_opacity,
+        )
+        if convective is not None:
+            tau, pressure, temperature = convective
     column_mass = pressure / gravity
     eos = (
         hummer_mihalas_helium_lte(
@@ -1221,6 +1281,10 @@ def helium_continuum_atmosphere(
             "metal_electron_feedback": (
                 "hydrostatic continuum opacity and charge neutrality"
                 if metal_state is not None else "disabled"
+            ),
+            **(
+                {"convective_seed_applied": convective is not None}
+                if convective_seed else {}
             ),
         },
         hydrogen_lte_state=provisional.hydrogen_lte_state,
@@ -2107,6 +2171,8 @@ def radiative_equilibrium_helium_atmosphere(
     maximum_metal_lines: int | None = 1_000,
     metal_line_opacity_sampling_resolution: float | None = None,
     depth_concentration: float = 0.0,
+    convective_seed: bool = False,
+    use_adiabatic_asymptotic_conditioning: bool = False,
     mg_he_red_wing_table: MgHeRedWingTable | None = None,
     mg_ii_he_profile_table: MgIIHeProfileTable | None = None,
     na_i_he_profile_table: "UnifiedIonicHeProfileGrid | None" = None,
@@ -2148,7 +2214,15 @@ def radiative_equilibrium_helium_atmosphere(
     ``include_helium_i_impact_lines`` adds the infrared He I lines
     (:mod:`wd_spectra.helium_impact`) that pass the same line-centre screen
     as the optical lines; the DB, DAB and DZ presets enable it.
+    ``convective_seed`` starts a cold solve from the Schwarzschild-limited
+    seed of :func:`helium_continuum_atmosphere` (the DZ preset); checkpoint
+    restarts are unaffected.  ``use_adiabatic_asymptotic_conditioning``
+    imposes the local ML2-gradient form of the flux equation on interfaces
+    whose superadiabatic increment is below the temperature tolerance (see
+    :func:`solve_adaptive_lte_structure`), as the cool DA solver does.
     """
+    if homogeneous_metal_host and convective_seed:
+        raise ValueError("the convective helium seed requires a helium-dominated host")
     if homogeneous_metal_host and (
         log_hydrogen_abundance is None
         or metal_database is None
@@ -2370,6 +2444,7 @@ def radiative_equilibrium_helium_atmosphere(
         seed = helium_continuum_atmosphere(
             effective_temperature, logg, n_depth=n_depth, tau_min=tau_min,
             depth_concentration=depth_concentration,
+            convective_seed=convective_seed,
             correlated_microfields=correlated_microfields,
             neutral_radius_scale=neutral_radius_scale,
             include_helium_dimer_ion=include_helium_dimer_ion,
@@ -3131,6 +3206,7 @@ def radiative_equilibrium_helium_atmosphere(
         rosseland_opacity=rosseland_opacity,
         thermodynamics=thermodynamics,
         mixing_length_alpha=mixing_length_alpha,
+        use_adiabatic_asymptotic_conditioning=use_adiabatic_asymptotic_conditioning,
         max_iterations=max_iterations,
         temperature_tolerance=temperature_tolerance,
         flux_tolerance=flux_tolerance,
