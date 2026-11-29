@@ -36,6 +36,10 @@ cd OpenWD
 python -m pip install -e .
 ```
 
+This fork's `main` (`gullabi/OpenWD`) also carries opt-in DAH options that
+are not (yet) upstream; see [AGENTS.md](AGENTS.md#this-fork-gullabiopenwd)
+and the [DAH guide](docs/models/DAH.md#other-physics-options).
+
 All classes use bundled data, with one exception: metal-free DAB/DBA models
 need the HITRAN `H2-He_2011.cia` file. The
 [installation guide](docs/installation.md) tells you how to get it. It also
