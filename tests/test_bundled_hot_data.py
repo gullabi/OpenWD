@@ -20,6 +20,6 @@ def test_pg1159_atomic_inputs_are_bundled():
     data = ModelData.default()
     assert all(
         path.is_file()
-        for path in required_atomic_files(data, "extended54-complete")
+        for path in required_atomic_files(data)
     )
     assert (data.stout / "stout").is_dir()

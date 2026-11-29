@@ -1,6 +1,5 @@
-"""Contracts for the optional, non-certifying LTE preconditioner handoff."""
+"""Contracts for the non-certifying LTE flux-balance phase handoff."""
 from dataclasses import replace
-import inspect
 from types import SimpleNamespace
 
 import numpy as np
@@ -24,7 +23,7 @@ def evaluation(state, jacobian, energy=.1):
 def run(evaluate=evaluation, **overrides):
     initial = np.zeros(2)
     callbacks = []
-    controller = adaptive._PreconditionerFluxHandoff(initial, 1., .003,
+    controller = adaptive._BalancedFluxHandoff(initial, 1., .003,
         lambda record, state, ev: callbacks.append((record, state.copy(), ev)))
     options = dict(maximum_iterations=4, residual_tolerance=.003,
         step_tolerance=.0003, allow_initial_convergence=False,
@@ -56,7 +55,7 @@ def test_initial_eligible_residual_needs_two_genuinely_accepted_updates():
 
 def test_pending_token_cannot_be_used_with_a_different_returned_anchor():
     result, _, _ = run(maximum_iterations=1)
-    controller = adaptive._PreconditionerFluxHandoff(np.zeros(2), 1., .003, None)
+    controller = adaptive._BalancedFluxHandoff(np.zeros(2), 1., .003, None)
     controller.callback(result.history[0], result.state, result.evaluation)
     with pytest.raises(ValueError, match="anchor differs"):
         controller.handoff(result.state+1e-6, result.evaluation)
@@ -129,7 +128,7 @@ def test_nonfinite_physical_payload_cannot_trigger_handoff():
 
 def test_nonfinite_callback_state_cannot_leave_a_progress_token():
     result, _, _ = run(maximum_iterations=1)
-    controller = adaptive._PreconditionerFluxHandoff(np.zeros(2), 1., .003, None)
+    controller = adaptive._BalancedFluxHandoff(np.zeros(2), 1., .003, None)
     invalid = np.array([np.nan, 0.])
     controller.callback(result.history[0], invalid, result.evaluation)
     assert not controller.handoff(invalid, result.evaluation)
@@ -153,21 +152,8 @@ def adapter_arguments():
         mixing_length_alpha=1.25, max_iterations=1, temperature_tolerance=.0003,
         flux_tolerance=.003, n_angle=2, initial_temperature_was_supplied=False,
         project_initial_convective_gradient=False, use_initial_bolometric_rescaling=False,
-        use_precision_polish=False, maximum_formal_flux_rosseland_depth=None,
-        maximum_formal_flux_continuations=0)
+        use_precision_polish=False, maximum_formal_flux_continuations=0)
     return seed, wave, options
-
-
-@pytest.mark.parametrize("invalid", [None, 0, 1, "yes"])
-def test_boolean_validation_precedes_material_or_solver_work(monkeypatch, invalid):
-    seed, wave, options = adapter_arguments()
-    def forbidden(*args, **kwargs):
-        raise AssertionError("unexpected material or solver work before validation")
-    options["with_temperature"] = forbidden
-    monkeypatch.setattr(adaptive, "solve_trust_region_newton", forbidden)
-    with pytest.raises(ValueError, match="flux-handoff flag must be boolean"):
-        adaptive.solve_adaptive_lte_structure(seed, wave,
-            **dict(options, use_preconditioner_flux_handoff=invalid))
 
 
 @pytest.mark.parametrize("changes", [
@@ -176,7 +162,7 @@ def test_boolean_validation_precedes_material_or_solver_work(monkeypatch, invali
      "resume_supplied_structure_in_formal_flux_phase": True, "enforce_local_energy_balance": True},
     {"enforce_local_energy_balance": False},
 ])
-def test_requested_policy_is_unused_outside_supported_preconditioner(monkeypatch, changes):
+def test_handoff_is_unused_outside_supported_preconditioner(monkeypatch, changes):
     seed, wave, options = adapter_arguments()
     class RoutingChecked(Exception):
         pass
@@ -185,17 +171,16 @@ def test_requested_policy_is_unused_outside_supported_preconditioner(monkeypatch
     def checked(initial, evaluate, **controls):
         assert controls.get("accepted_state_handoff") is None
         raise RoutingChecked()
-    monkeypatch.setattr(adaptive, "_PreconditionerFluxHandoff", forbidden)
+    monkeypatch.setattr(adaptive, "_BalancedFluxHandoff", forbidden)
     monkeypatch.setattr(adaptive, "solve_trust_region_newton", checked)
     with pytest.raises(RoutingChecked):
-        adaptive.solve_adaptive_lte_structure(seed, wave,
-            **dict(options, **changes, use_preconditioner_flux_handoff=True))
+        adaptive.solve_adaptive_lte_structure(seed, wave, **dict(options, **changes))
 
 
-def test_default_metadata_routing_replaces_only_inherited_current_solve_policy(monkeypatch):
+def test_metadata_records_current_solve_policy_not_inherited_one(monkeypatch):
     seed, wave, options = adapter_arguments()
     inherited = {"convective_preconditioner_flux_handoff":
-        {"requested": True, "used": True, "triggered": True},
+        {"used": True, "triggered": True},
         "retained_seed_provenance": "prior-source"}
     original = adaptive.solve_trust_region_newton
     def reject(initial, evaluate, **controls):
@@ -204,45 +189,21 @@ def test_default_metadata_routing_replaces_only_inherited_current_solve_policy(m
             acceptance_test=lambda *args: False, finite_difference_fallback_step=None,
             maximum_iterations=1))
     monkeypatch.setattr(adaptive, "solve_trust_region_newton", reject)
-    common = dict(options, mixing_length_alpha=None, metadata=inherited)
-    omitted = adaptive.solve_adaptive_lte_structure(seed, wave, **common)
-    disabled = adaptive.solve_adaptive_lte_structure(seed, wave,
-        **dict(common, use_preconditioner_flux_handoff=False))
-    # The default records the current solve's policy, never the inherited one;
-    # an explicitly disabled solve removes the inherited record.
-    record = omitted.metadata["convective_preconditioner_flux_handoff"]
-    assert record["requested"] is True
+    solved = adaptive.solve_adaptive_lte_structure(seed, wave,
+        **dict(options, mixing_length_alpha=None, metadata=inherited))
+    # The record describes the current solve, never the inherited seed.
+    record = solved.metadata["convective_preconditioner_flux_handoff"]
     assert record["used"] is False and record["triggered"] is False
     assert record["inactive_reason"] == "no-gradient-preconditioner"
     assert record["certifies_equilibrium"] is False
-    assert "convective_preconditioner_flux_handoff" not in disabled.metadata
-    assert omitted.metadata["retained_seed_provenance"] == "prior-source"
+    assert solved.metadata["retained_seed_provenance"] == "prior-source"
     assert inherited["convective_preconditioner_flux_handoff"]["used"] is True
-    assert not omitted.metadata["radiative_equilibrium_converged"]
-    assert not disabled.metadata["radiative_equilibrium_converged"]
-    for name in ("temperature", "column_mass", "rosseland_optical_depth", "gas_pressure",
-                 "mass_density", "electron_density"):
-        np.testing.assert_array_equal(getattr(omitted, name), getattr(disabled, name))
-    def equal(left, right):
-        if isinstance(left, dict):
-            assert set(left) == set(right)
-            for key in left:
-                equal(left[key], right[key])
-        elif isinstance(left, (tuple, list)):
-            assert len(left) == len(right)
-            for a, b in zip(left, right):
-                equal(a, b)
-        elif isinstance(left, np.ndarray):
-            np.testing.assert_array_equal(left, right)
-        else:
-            assert left == right
-    without_record = {key: value for key, value in omitted.metadata.items()
-                      if key != "convective_preconditioner_flux_handoff"}
-    equal(without_record, disabled.metadata)
+    assert not solved.metadata["radiative_equilibrium_converged"]
 
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_initial_phase_hook_never_leaks_into_formal_completion(monkeypatch, enabled):
+    # The handoff is installed only when local energy enforcement follows.
     mass = np.geomspace(.01, 100., 3)
     seed = Atmosphere(effective_temperature=10000., logg=8.,
         rosseland_optical_depth=mass, column_mass=mass, gas_pressure=1e8*mass,
@@ -259,7 +220,7 @@ def test_initial_phase_hook_never_leaks_into_formal_completion(monkeypatch, enab
             hook = options.get("accepted_state_handoff")
             assert (hook is not None) == enabled
             if enabled:
-                assert isinstance(hook.__self__, adaptive._PreconditionerFluxHandoff)
+                assert isinstance(hook.__self__, adaptive._BalancedFluxHandoff)
             return original(initial, evaluate, **dict(options, maximum_iterations=1))
         assert options.get("accepted_state_handoff") is None
         assert options["rejected_step_handoff"] is calls[0]["rejected_step_handoff"]
@@ -280,24 +241,8 @@ def test_initial_phase_hook_never_leaks_into_formal_completion(monkeypatch, enab
             mixing_length_alpha=1.25, max_iterations=1, temperature_tolerance=.0003,
             flux_tolerance=.003, n_angle=2, initial_temperature_was_supplied=False,
             project_initial_convective_gradient=False, use_initial_bolometric_rescaling=False,
-            maximum_formal_flux_rosseland_depth=None, maximum_formal_flux_continuations=0,
-            enforce_local_energy_balance=True, use_preconditioner_flux_handoff=enabled)
+            maximum_formal_flux_continuations=0, enforce_local_energy_balance=enabled)
     assert len(calls) == 2
-
-
-def test_actual_dq_dispatch_inherits_the_enabled_shared_default(monkeypatch):
-    from wd_spectra._dq import base
-    calls = []
-    marker = object()
-    def captured(seed, wavelength, **options):
-        calls.append(options)
-        return marker
-    monkeypatch.setattr(base, "solve_adaptive_lte_structure", captured)
-    result = base.DQMaterial.solve_adaptive_structure(object(), object(), object(), max_iterations=1)
-    assert result is marker
-    assert "use_preconditioner_flux_handoff" not in calls[0]
-    assert inspect.signature(adaptive.solve_adaptive_lte_structure).parameters[
-        "use_preconditioner_flux_handoff"].default is True
 
 
 def test_ineligible_accepted_newton_update_resets_the_eligibility_streak():

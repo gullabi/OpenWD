@@ -16,7 +16,6 @@ from wd_spectra.constants import (
 from wd_spectra import (
     HELIUM_I_LINES,
     HELIUM_II_LINES,
-    deridder_van_rensbergen_helium_hwhm_angstrom,
     gray_helium_atmosphere,
     gray_hydrogen_helium_atmosphere,
     helium_continuum_mass_absorption_coefficient,
@@ -118,7 +117,7 @@ def test_helium_minus_automatic_uses_john_1968_outside_1994_domain():
         + coefficient_c / temperature
     ) / (BOLTZMANN * temperature)
     automatic = helium_minus_free_free_coefficient(
-        wavelength_micron, temperature
+        wavelength_micron, temperature, prescription="automatic"
     )
     old_fit = helium_minus_free_free_coefficient(
         wavelength_micron, temperature, prescription="john1968"
@@ -132,7 +131,9 @@ def test_helium_minus_automatic_uses_john_1968_outside_1994_domain():
 
 
 def test_helium_minus_automatic_uses_john_1968_in_the_ultraviolet():
-    automatic = helium_minus_free_free_coefficient(0.15, 8000.0)
+    automatic = helium_minus_free_free_coefficient(
+        0.15, 8000.0, prescription="automatic"
+    )
     old_fit = helium_minus_free_free_coefficient(
         0.15, 8000.0, prescription="john1968"
     )
@@ -566,38 +567,6 @@ def test_ali_griem_resonance_width_matches_nist_6678_example():
     )
     # NIST quotes a 0.036-A FWHM; our convolutions use HWHM.
     assert 2.0 * hwhm == pytest.approx(0.036, rel=0.01)
-
-
-@pytest.mark.parametrize(
-    "lower_n,upper_n,lower_l,upper_l,alpha,beta",
-    [
-        (1.5, 3.0, "s", "p", 0.0538e-8, 0.3804),
-        (2.0, 3.0, "p", "d", 0.0693e-8, 0.3335),
-    ],
-)
-def test_deridder_helium_width_matches_source_table(
-    lower_n, upper_n, lower_l, upper_l, alpha, beta
-):
-    wavelength = 5000.0
-    density = 1.0e18
-    temperature = 10_000.0
-    width = deridder_van_rensbergen_helium_hwhm_angstrom(
-        temperature,
-        density,
-        wavelength,
-        lower_n,
-        upper_n,
-        lower_l,
-        upper_l,
-    )
-    angular_hwhm = density * alpha * temperature**beta * 2.0**beta
-    expected = (
-        (wavelength * 1.0e-8) ** 2
-        * angular_hwhm
-        / (2.0 * np.pi * 2.99792458e10)
-        * 1.0e8
-    )
-    assert width == pytest.approx(expected, rel=2e-12)
 
 
 def test_helium_ground_resonance_stark_width_matches_source_table():

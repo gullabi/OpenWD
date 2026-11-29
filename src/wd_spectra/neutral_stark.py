@@ -60,8 +60,8 @@ _WAVENUMBER_TO_KELVIN = 1.438776877
 # (32/27)^(1/2) pi hbar a0 / m, cm^3 s^-1 (DK86 eq. 4).
 _DK86_PREFACTOR = np.sqrt(32.0 / 27.0) * PI * _HBAR * _BOHR_RADIUS_CM / _ELECTRON_MASS
 _L_LETTERS = "SPDFGHIKLMN"
+# Stout term label suffix ``(2S+1 L [o] <J>)`` of a level or of its core.
 _TERM_PATTERN = re.compile(r"\((\d+)([SPDFGHIKLMN])(o?)(?:<[^>]*>)?\)$")
-_CORE_TERM_PATTERN = re.compile(r"\((\d+)([SPDFGHIKLMN])(o?)(?:<[^>]*>)?\)$")
 
 
 def dk86_width_function(x: np.ndarray | float) -> np.ndarray:
@@ -178,7 +178,7 @@ class _Term:
 def _core_term(core: str) -> tuple[int, bool] | None:
     """``(L, odd parity)`` of the core term at the end of a core label."""
 
-    match = _CORE_TERM_PATTERN.search(core)
+    match = _TERM_PATTERN.search(core)
     return None if match is None else (_L_LETTERS.index(match.group(2)), match.group(3) == "o")
 
 
@@ -273,13 +273,6 @@ def simplified_semiclassical_stark(
     lower_width, lower_shift = (0.0, 0.0) if lower is None else _level_sums(terms, lower, temperature)
     scale = _DK86_PREFACTOR * np.sqrt(_HYDROGEN_IONIZATION_KELVIN / temperature)
     return 2.0 * scale * (upper_width + lower_width), scale * (-upper_shift + lower_shift)
-
-
-def completeness(terms: dict[str, _Term], term: _Term) -> float:
-    """``sum R^2 / <r^2>`` (DK86 p. 299); near 1 when the perturber set is complete."""
-
-    mean_square = 0.5 * term.n_eff**2 * (5.0 * term.n_eff**2 + 1.0 - 3.0 * term.l * (term.l + 1))
-    return sum(value for _, value in perturbers(terms, term)) / mean_square
 
 
 def nearest_level_stark_width(

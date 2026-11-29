@@ -218,15 +218,6 @@ class ModelData:
         )
 
     @property
-    def mg_i_b_he_density_profiles(self) -> Path:
-        """Allard et al. (2016) Mg b--He figure-vector profiles, 6000 K."""
-
-        return (
-            self.cache
-            / "metal-opacity/unified-metal-he/mgi-b-he-6000K-density.dat"
-        )
-
-    @property
     def ca_i_he_temperature_profiles(self) -> Path:
         return (
             self.cache
@@ -721,15 +712,6 @@ def load_atmosphere_checkpoint(
         metadata.pop("model_request_fingerprint", None)
         metadata.pop("equilibrium_certificate", None)
         metadata["checkpoint_changed_requires_relaxation"] = changed
-    if stored_metadata.get("experimental_h2_partition"):
-        # This loader rebuilds populations using the requested production EOS;
-        # it cannot certify an external experiment's partition function or
-        # thermodynamic derivatives. Keep the structure for explicit re-solving,
-        # but never inherit that experiment's convergence claim.
-        metadata["radiative_equilibrium_converged"] = False
-        metadata.pop("model_request_fingerprint", None)
-        metadata.pop("equilibrium_certificate", None)
-        metadata["checkpoint_chemistry_changed_requires_relaxation"] = True
     zeros = np.zeros_like(temperature)
     if composition == "hydrogen":
         state = hummer_mihalas_hydrogen_lte(

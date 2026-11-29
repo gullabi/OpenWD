@@ -135,7 +135,13 @@ def equilibrium_certificate(
 
 
 def recorded_equilibrium_status(metadata: Mapping) -> str:
-    """Fail closed on legacy/missing certification, preserving exploration."""
+    """Return the recorded convergence status of an atmosphere's metadata.
+
+    The status is ``converged``, ``spectrum-qualified``, ``unconverged`` or
+    ``unknown``. The recorded diagnostics are re-evaluated; metadata without
+    a current certificate schema is never reported as converged, but stays
+    loadable.
+    """
     if metadata.get("fixed_synthesis_request_verified") is False:
         return "unconverged"
     certificate = metadata.get("equilibrium_certificate")

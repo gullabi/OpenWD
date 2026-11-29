@@ -1,10 +1,14 @@
-"""Opt-in Feautrier transfer on physical column-mass control volumes.
+"""Feautrier transfer on physical column-mass control volumes.
 
 Face optical resistances retain trapezoidal extinction integrals. Cell
 emission/absorption use kappa_i * Delta_m_i, not a wavelength-dependent
 Delta_tau_i inferred from neighbouring extinctions. Field, flux, material
 tangent and local energy therefore discretize the SAME mass conservation
 equation. No flux is repaired after the transfer solve.
+
+The ``transfer_discretization="column-mass"`` structure solves and
+syntheses (for example cool DB and DQ atmospheres) and the hot NLTE, sdB and
+PG 1159 solvers use this transfer.
 """
 import numpy as np
 from .radiative_transfer import RadiationField,angular_quadrature

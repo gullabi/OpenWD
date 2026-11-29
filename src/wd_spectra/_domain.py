@@ -29,9 +29,7 @@ class LowerBoundaryTooShallow(Exception):
         self.iterations = int(iterations)
 
 
-def append_lower_domain(
-    atmosphere, pressure_factor=2.0, *, maximum_new_cells=None
-):
+def append_lower_domain(atmosphere, pressure_factor=2.0):
     """Preserve existing nodes and append one bounded hydrostatic interval.
 
     Extrapolation is only an initial guess for the new cells. The next full
@@ -63,18 +61,7 @@ def append_lower_domain(
     lp = np.log(p)
     spacing = float(np.median(np.diff(lp)))
     intervals = max(1, int(np.ceil(np.log(pressure_factor) / spacing)))
-    if (
-        maximum_new_cells is not None
-        and (
-            isinstance(maximum_new_cells, bool)
-            or not isinstance(maximum_new_cells, int)
-            or maximum_new_cells < 1
-        )
-    ):
-        raise ValueError("maximum new cells must be a positive integer or None")
     offsets = np.linspace(0.0, np.log(pressure_factor), intervals + 1)[1:]
-    if maximum_new_cells is not None:
-        offsets = offsets[:maximum_new_cells]
     gradient = float((np.log(t[-1]) - np.log(t[-2])) / (lp[-1] - lp[-2]))
     # A negative lower slope is not a justified diffusion extrapolation.
     if gradient < 0:
@@ -179,7 +166,6 @@ def solve_with_screened_boundary(
     solver,
     *args,
     maximum_domain_expansions=4,
-    lower_domain_extension=None,
     deepen_on_any_screen_failure=False,
     restart_after_deepening=False,
     deepening_pressure_factor=2.0,
@@ -203,7 +189,7 @@ def solve_with_screened_boundary(
     Rosseland-scaled seed. ``restart_after_deepening`` re-runs the full phase
     sequence on the deeper mesh, because the extrapolated new cells start far
     from the convective gradient they need. ``deepening_pressure_factor`` sets
-    the bottom-pressure increase per extension of the default extension.
+    the bottom-pressure increase per extension (:func:`append_lower_domain`).
     ``early_deepening_escape_limit`` asks the solver to stop after its first
     phase when the escape bound already exceeds this limit (far above the
     screening tolerance), and deepens immediately; it is not passed on the last
@@ -221,16 +207,12 @@ def solve_with_screened_boundary(
         raise ValueError(
             "maximum domain expansions must be a nonnegative integer"
         )
-    if lower_domain_extension is None:
-        lower_domain_extension = append_lower_domain
     if not np.isfinite(deepening_pressure_factor) or deepening_pressure_factor <= 1.0:
         raise ValueError("deepening pressure factor must be finite and greater than one")
     if early_deepening_escape_limit is not None and (
         not np.isfinite(early_deepening_escape_limit) or early_deepening_escape_limit <= 0.0
     ):
         raise ValueError("early deepening escape limit must be None or finite and positive")
-    if not callable(lower_domain_extension):
-        raise ValueError("lower domain extension must be callable")
     callback = options.pop("iteration_callback", None)
     originally_cold = options.get("initial_temperature") is None
     segments = []
@@ -269,9 +251,7 @@ def solve_with_screened_boundary(
                 early_deepening_escape_limit,
             )
             options.update(
-                lower_domain_extension(shallow.atmosphere)
-                if lower_domain_extension is not append_lower_domain
-                else append_lower_domain(shallow.atmosphere, deepening_pressure_factor)
+                append_lower_domain(shallow.atmosphere, deepening_pressure_factor)
             )
             if restart_after_deepening:
                 options["resume_supplied_structure_in_formal_flux_phase"] = False
@@ -308,11 +288,7 @@ def solve_with_screened_boundary(
             meta["lower_boundary_absorption_escape_bound"],
             meta["lower_boundary_screening_tolerance"],
         )
-        options.update(
-            lower_domain_extension(result)
-            if lower_domain_extension is not append_lower_domain
-            else append_lower_domain(result, deepening_pressure_factor)
-        )
+        options.update(append_lower_domain(result, deepening_pressure_factor))
         if restart_after_deepening:
             options["resume_supplied_structure_in_formal_flux_phase"] = False
     mesh_deviations = []

@@ -86,7 +86,7 @@ weak and the thesis shows it down to 10 K against 10-100 K data (Fig. 32).
     if (np.any(~np.isfinite(t)) or np.any(~np.isfinite(rho))
             or np.any(t < 1e-3) or np.any(t > 1.5)
             or np.any(rho < 0) or np.any(rho > 4)):
-        raise ValueError('electron fit outside 0.001--1.5 eV, 0--4 g/cm3 research domain')
+        raise ValueError('electron fit outside its 0.001--1.5 eV, 0--4 g/cm3 domain')
     polynomial = np.polynomial.polynomial.polyval(t,
         [1.0313, 2.99678, 10.3747, 2.99498, -1.27844, -3.10191])
     alpha = 8.60384*np.exp(-4.83886*t+1.97586*t*t)*polynomial

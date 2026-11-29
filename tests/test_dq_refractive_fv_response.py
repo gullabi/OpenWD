@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 from wd_spectra._compat import trapezoid
-from wd_spectra._dq.dq_refractive_finite_volume import solve
-from wd_spectra._dq.dq_refractive_fv_response import integrated_response
+from wd_spectra._dq.refractive_transfer import solve
+from wd_spectra._dq.refractive_response import integrated_response
 
 
 @pytest.mark.parametrize('shape',['monotonic','interior_peak','two_peaks'])
@@ -48,7 +48,7 @@ def test_nonrefractive_planck_tangent_is_linear_operator():
 def test_refractive_callbacks_do_not_require_removed_numpy_trapz(monkeypatch, callback):
     """Exercise the real callbacks even on old NumPy where trapz still exists."""
     from types import SimpleNamespace
-    from wd_spectra._dq.dq_refractive_material import RefractiveBackend
+    from wd_spectra._dq.refractive_material import RefractiveBackend
 
     wave = np.array([1000., 2500., 5000.])
     mass = np.array([1., 2., 4.])

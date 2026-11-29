@@ -6,11 +6,11 @@ coordinate ``y`` of :mod:`wd_spectra._ml2_auxiliary`, ``F_conv/F = y**3`` for
 ``y >= 0`` and zero below. A Newton step from a just-subadiabatic interface
 therefore cannot see convection switch on. Backtracking along that step
 samples the narrow window just past the onset where the root lies with
-halving factors, and can shrink the trust region to collapse (cold DB grid
-models 7500/6.5, 8500/7.5 and 9000/7.5 after the second Rosseland remesh).
+halving factors, and can shrink the trust region to collapse (seen in cold
+column-mass DB models, for example 7500 K/log g 6.5 and 9000 K/7.5).
 
-:func:`ml2_onset_direction` instead solves the cheap energy model of the
-dense-helium worker (:func:`wd_spectra._cool.inverse_ml2_step.inverse_model`):
+:func:`ml2_onset_direction` instead solves ``compute_db``'s cheap ML2-onset
+proposal model (:func:`wd_spectra._cool.inverse_ml2_step.inverse_model`):
 transfer and material coefficients linearized at the anchor, and the ML2
 gradient-velocity relation solved exactly in ``y``. No material coefficient,
 residual, tolerance or acceptance test changes; the outer solver evaluates
@@ -19,14 +19,14 @@ and line-searches the proposal on the full equations.
 :class:`OnsetProposalBuilder` uses that proposal only after the outer solver
 has measured a failure of the linear model at the anchor: a rejected
 direction (the builder is called again at an unchanged state), or an accepted
-step that needed a line-search factor below one half, for which the legacy
-trust update itself halves the radius. It also requires the all-depth
+step that needed a line-search factor below one half, for which the trust
+update itself halves the radius. It also requires the all-depth
 total-flux residual at the anchor to be within the flux tolerance already.
 That is the collapse signature (only the local energy at the onset remains),
 and it is where a model with linearized transfer is accurate. Far from flux
 balance the cheap model's proposals are poor, and alternating them with
 rejected Newton directions slows or derails solves that the Newton
-direction completes on its own (cold DB 10000/8 and 7500/6, 2026-11-28).
+direction completes on its own (for example cold DB 10000 K/8 and 7500 K/6).
 Every other proposal is the caller's base direction. The nonlinear proposal
 is marked ``limited``, so it can never certify stationarity; that still
 requires a measured base proposal.
@@ -43,8 +43,8 @@ from .nonlinear import NonlinearProposal
 
 _LOGGER = logging.getLogger(__name__)
 
-# Inner model evaluations per proposal, as in the dense-helium worker. The
-# inner model needs no transfer or opacity evaluation.
+# Inner model evaluations per proposal. The inner model needs no transfer or
+# opacity evaluation.
 INNER_MAXIMUM_EVALUATIONS = 100
 
 

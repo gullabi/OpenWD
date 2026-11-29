@@ -10,6 +10,7 @@ from wd_spectra.carbon_molecular import (
     carbon_helium_lte_state,
     c2_dissociation_constant,
 )
+from wd_spectra.dense_eos import read_helium_reos3_table
 from wd_spectra.models.common import ModelData
 from wd_spectra.metals import read_stout_atomic_database
 from wd_spectra.constants import BOLTZMANN
@@ -73,12 +74,16 @@ def test_table_refuses_silent_temperature_clamping_and_nonfinite_data(table):
 
 
 @pytest.mark.parametrize("teff", [6000.0, 8000.0, 10000.0])
-def test_carbon_molecules_charge_and_pressure_are_coupled(table, teff):
+def test_carbon_molecules_charge_and_mass_action_are_coupled(table, teff):
+    # Total pressure on the He-REOS.3 host: tests/test_dq_dense_host.py.
     seed = gray_helium_atmosphere(teff, 8, n_depth=12)
-    db = read_stout_atomic_database(
-        ModelData.default().stout, elements=("C",), maximum_charge=3
+    # Inside the He-REOS.3 table (the gray top node is at 10 dyn cm^-2).
+    seed = replace(seed, gas_pressure=np.geomspace(1e3, 1e12, 12))
+    data = ModelData.default()
+    db = read_stout_atomic_database(data.stout, elements=("C",), maximum_charge=3)
+    a, c, c2 = carbon_helium_lte_state(
+        seed, db, -4.5, table, read_helium_reos3_table(data.helium_reos3)
     )
-    a, c, c2 = carbon_helium_lte_state(seed, db, -4.5, table)
     ions = c.ion_number_density["C"]
     nhe = a.helium_lte_state.helium_nuclei_density
     np.testing.assert_allclose(
@@ -90,12 +95,6 @@ def test_carbon_molecules_charge_and_pressure_are_coupled(table, teff):
         + 2 * c.host_ion_number_density[2]
     )
     np.testing.assert_allclose(charge, a.electron_density, rtol=1e-9)
-    pressure = (
-        (nhe + np.sum(ions, axis=0) + c2 + a.electron_density)
-        * BOLTZMANN
-        * a.temperature
-    )
-    np.testing.assert_allclose(pressure, a.gas_pressure, rtol=1e-9)
     k = c2_dissociation_constant(
         a.temperature,
         c.partition_function[("C", 0)],

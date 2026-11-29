@@ -12,7 +12,9 @@ substituted. This module does not supply a qualified Blouin fluid model.
 
 Atomic units are used internally (r/a0, k*a0, energy/Hartree). The public
 integrator accepts vacuum wavelength in Angstrom and temperature in kelvin.
-No atmosphere solver or production dispatcher enables this module by default.
+Atmosphere models use the correction only through a precomputed
+:class:`DenseHeliumCorrectionTable` (the DZ and DQ classes); the
+integrator itself is run offline to build that table.
 
 ``dielectric`` divides by |epsilon|^2 as written in Blouin Eq. 4. The shipped
 DQ table (tools/build_dq_dense_continuum.py) passes dielectric=1: Iglesias'

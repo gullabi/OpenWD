@@ -12,7 +12,7 @@ from wd_spectra._dq.provenance import digest
 
 
 @pytest.mark.spectral
-def test_completed_default_retains_j1311_absolute_flux(tmp_path):
+def test_completed_default_retains_j1311_absolute_flux():
     """Full optical grid from the pre-promotion, independently checked model."""
     root = Path(__file__).parent/'data/dq_regressions'
     manifest = json.loads((root/'completed-manifest.json').read_text())
@@ -25,7 +25,7 @@ def test_completed_default_retains_j1311_absolute_flux(tmp_path):
         state = replace(seed, **{k: z[k].copy() for k in
             ('temperature', 'gas_pressure', 'column_mass', 'rosseland_optical_depth')})
         wave, expected = z['wavelength'].copy(), z['flux'].copy()
-    material = make_material(config, ModelData.default(), tmp_path)
+    material = make_material(config, ModelData.default())
     state = material.chemistry(state)[0]
     actual = material.spectrum(state, wave, manifest['n_angle'])
     assert len(wave) == 30000

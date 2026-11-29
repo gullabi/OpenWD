@@ -9,10 +9,10 @@ is a regression target, not the authors' numerical arrays.
 
 Two panel metrics are reported for a model convolved to R=2500:
 
-* the development-history metric normalizes each panel with a robust
+* the continuum-normalized metric normalizes each panel with a robust
   log-linear continuum through its outer 12 per cent and reports the RMS
-  difference from the digitized curve.  It is kept unchanged so that scores
-  remain comparable across revisions, but its floor is not zero: the authors
+  difference from the digitized curve.  Its definition is fixed so that
+  scores are comparable between models, but its floor is not zero: the authors
   normalized their panels differently, and the digitized Koester model scores
   0.030, 0.043, 0.004 and 0.010 against itself in panels 1-4;
 * the matched metric divides out a smooth quadratic continuum ratio between
@@ -48,7 +48,7 @@ DEFAULT_DIGITIZATION = (
 def convolve_to_resolving_power(
     wavelength: ArrayLike, flux: ArrayLike, resolving_power: float
 ) -> FloatArray:
-    """Gaussian convolution at constant resolving power (development metric)."""
+    """Gaussian convolution at constant resolving power (continuum-normalized metric)."""
 
     wavelength = np.asarray(wavelength, dtype=np.float64)
     flux = np.asarray(flux, dtype=np.float64)

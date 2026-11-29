@@ -1,4 +1,10 @@
-"""Molecular-hydrogen equilibrium constants and ultraviolet cross sections."""
+"""Molecular hydrogen chemistry and opacity.
+
+Partition functions and equilibrium constants of H2, H2+, H-, H3+ and HeH+;
+H2 and H2+ ultraviolet photoabsorption cross sections; H2-H2 (Borysow) and
+H2-H (HITRAN) collision-induced absorption; and H2- free-free absorption
+(Bell 1980).
+"""
 
 from __future__ import annotations
 

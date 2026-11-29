@@ -107,12 +107,11 @@ def _smooth_reos3():
 
 def test_ideal_excess_reos_reproduces_every_tabulated_point():
     table = _smooth_reos3()
-    linear = table.with_interpolation("log-linear")
     for index in (6, 7, 8, 9, 10):
         pressure = table.pressure_by_temperature[index][5:95:7]
         temperature = np.full(pressure.shape, table.temperature_grid[index])
         smooth_rho, smooth_u, inside = table.evaluate(pressure, temperature)
-        rho, u, _ = linear.evaluate(pressure, temperature)
+        rho, u, _ = table._evaluate_linear(pressure, temperature)
         assert np.all(inside)
         np.testing.assert_allclose(smooth_rho, rho, rtol=1e-13)
         np.testing.assert_allclose(smooth_u, u, rtol=1e-12)

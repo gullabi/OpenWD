@@ -1,15 +1,20 @@
-"""Experimental continuous-rotational-branch Swan opacity, not physical widths.
+"""Build-time rotational-overlap Swan component of the C2 opacity table.
 
-Koester (2010) describes a just-overlapping/smeared-line approximation. This
-is an independent line-list-based limiting experiment, NOT a reproduction of
-his unpublished implementation: distribute each line's two half strengths
-over the adjacent half-J cells within its own (v',v'',Delta J,F',F'',e/f)
-branch. Midpoint frequency edges follow the actual raw state energies, even
-at a turning point. Every line strength, partition sum and non-Swan system
-is retained. No global smoothing width, Teff switch or astronomical fit.
+``tools/build_c2_opacity.py`` calls :func:`add_rotational_overlap` to add
+``swan_rotational_overlap_cross_section`` to the binned ExoMol 8states table
+(``c2-8states-r15000.npz``). Each Swan line's two half strengths are spread
+over the adjacent half-J cells of its own (v',v'',Delta J,F',F'',e/f[,Sigma])
+rotational branch, with midpoint frequency edges from the raw state energies
+(even at a turning point). Every line strength and the partition sum are
+retained; there is no smoothing width or fit. Koester (2010) motivates this
+just-overlapping-lines limit; this is an independent line-list
+implementation, not his code, and not measured C2-He broadening.
 
-This assumes rotational overlap, which is not established at every density.
-It is an approximate band model, not measured C2-He broadening.
+The DQ model does not use the overlap Swan opacity itself: its Swan bands
+come from a line list. It uses the table's non-Swan systems, evaluated as
+the overlap total minus the overlap Swan component (see
+:mod:`wd_spectra.c2_profiles`), which keeps DQ spectra identical to the
+approved regression fixtures.
 """
 
 import bz2
@@ -260,8 +265,11 @@ def add_rotational_overlap(base, directory, *, resolve_spin_projection=False):
         schema=3,
         available_profiles=["line_bin", "rotational_overlap"],
         rotational_overlap=dict(
+            # The packaged c2-8states-r15000.npz was built with
+            # resolve_spin_projection=True and still records this label as
+            # "continuous half-J cells with explicit Sigma, experimental version 2".
             algorithm=(
-                "continuous half-J cells with explicit Sigma, experimental version 2"
+                "continuous half-J cells with explicit Sigma, version 2"
                 if resolve_spin_projection
                 else "continuous half-J cells, version 1"
             ),

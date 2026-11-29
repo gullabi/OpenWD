@@ -209,8 +209,6 @@ def refine_upper_atmosphere(
     stationary_step=0.01,
     flux_tolerance=1e-2,
     local_energy_tolerance=3e-3,
-    include_radiative_acceleration=False,
-    hydrostatic_tolerance=1e-3,
     iteration_callback=None,
 ):
     """Converge the upper atmosphere to local radiative equilibrium.
@@ -226,10 +224,7 @@ def refine_upper_atmosphere(
     While the last step exceeded ``coarse_step`` the populations are closed
     only to ``coarse_material_tolerance``: large temperature steps are not
     worth closing tightly, and a stop is accepted only at the fine tolerance.
-    With ``include_radiative_acceleration`` the gas pressure is iterated
-    alongside: each step sets ln P to its hydrostatic target for
-    ``g - g_rad`` at the current state, and a stop also requires
-    ``|ln P/P_target| < hydrostatic_tolerance``.
+    The pressure structure is held fixed.
 
     Returns ``(atmosphere, populations, info)``.
     """
@@ -245,13 +240,12 @@ def refine_upper_atmosphere(
         metal_population_relative_tolerance=material_tolerance,
     )
     equations = PG1159Equations(
-        atmosphere, stage, wave, radiative_acceleration=include_radiative_acceleration,
+        atmosphere, stage, wave, radiative_acceleration=False,
         certification_stage=False, material_tolerance_ceiling=material_tolerance,
         resolved_material_closure=True,
     )
     equations.anchor = populations
-    nd = atmosphere.n_depth
-    x = equations.initial_state()   # ln T, then ln P with radiative acceleration
+    x = equations.initial_state()   # ln T
     previous = None
     band_first = band_last = None
     history = []
@@ -287,12 +281,8 @@ def refine_upper_atmosphere(
         flux = float(d["maximum_all_depth_total_flux_residual"])
         surface = abs(float(d["surface_flux_ratio"]) - 1.0)
         local = float(d["maximum_relative_cell_energy_balance_residual"])
-        hydrostatic = (
-            float(np.max(abs(evaluation.residual[-nd:])))
-            if include_radiative_acceleration else 0.0
-        )
         gates = (flux < flux_tolerance and surface < flux_tolerance
-                 and local < local_energy_tolerance and hydrostatic < hydrostatic_tolerance)
+                 and local < local_energy_tolerance)
         stationary = False
         if previous is not None:
             band = slice(previous["band_first"], previous["band_last"])
@@ -305,11 +295,11 @@ def refine_upper_atmosphere(
                 )
             )
         history.append(dict(iteration=iteration, all_depth_flux=flux, surface_flux=surface,
-                            local_energy=local, hydrostatic=hydrostatic,
+                            local_energy=local,
                             gates=bool(gates), stationary=bool(stationary)))
-        LOGGER.info("PG1159 refinement %d: flux %.4g, surface %.4g, local energy %.4g, hydrostatic %.3g, "
+        LOGGER.info("PG1159 refinement %d: flux %.4g, surface %.4g, local energy %.4g, "
                     "gates %s, stationary %s, closure %.0e",
-                    iteration, flux, surface, local, hydrostatic, gates, stationary, tolerance)
+                    iteration, flux, surface, local, gates, stationary, tolerance)
         if iteration_callback is not None:
             iteration_callback(iteration, a, p, d)
         if gates and stationary:
@@ -322,9 +312,6 @@ def refine_upper_atmosphere(
         )
         band_first, band_last = diagnostics["band_first"], diagnostics["band_last"]
         previous = diagnostics
-        if include_radiative_acceleration:
-            # Hydrostatic fixed point: move ln P to its target at this state.
-            step = np.r_[step, -evaluation.residual[-nd:]]
         base = x
         x = base + step
     a, p, d = current

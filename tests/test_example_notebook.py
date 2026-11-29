@@ -62,8 +62,9 @@ def fake_runner(workflow, qualified=True, *, empty_zoom=False):
                 }
             )
         )
-        experimental = workflow == "dense-db"
-        if not experimental:
+        # The dense-helium worker leaves its records in worker/, with no
+        # top-level metadata.json.
+        if workflow != "dense-db":
             (directory / "metadata.json").write_text(
                 json.dumps(
                     {
@@ -75,7 +76,7 @@ def fake_runner(workflow, qualified=True, *, empty_zoom=False):
             )
         return ModelRun(
             directory,
-            PhysicsSelection(workflow, "test fixture", {}, True, experimental),
+            PhysicsSelection(workflow, "test fixture", {}, True, False),
             path,
             qualified,
         )

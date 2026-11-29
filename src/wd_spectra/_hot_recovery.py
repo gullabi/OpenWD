@@ -492,15 +492,37 @@ class ThermalBranchRestart(Exception):
         self.state = state
 
 
-class RejectedDirectionFallback:
-    def __init__(self, proposals, *, branch_restart=False):
+class RejectedDirectionRecovery:
+    """Hot-NLTE recovery hooks for the shared trust-region Newton driver.
+
+    Dormant until two whole Newton directions have been rejected; until then
+    the driver path is unchanged.  Once active, ``direction`` refreshes a
+    stale tangent at the current state, ``correction`` supplies the material
+    proposal of ``proposals`` (or requests a thermal-branch restart), and
+    ``project`` applies its population projection.  ``equations`` supplies
+    ``jacobian_key``, the state of the last evaluated Jacobian.  Extra
+    Jacobians are counted in ``extra_jacobian_evaluations``, separately from
+    the driver's counters.
+    """
+
+    def __init__(self, proposals, equations, *, branch_restart=False):
         self.proposals = proposals
+        self.equations = equations
         self.rejected_directions = 0
         self.active = False
         self.branch_restart_allowed = branch_restart
+        self.extra_jacobian_evaluations = 0
 
-    def direction(self, *args):
-        return self.proposals.direction(*args)
+    def direction(self, x, evaluation, jacobian, radius):
+        if self.active and self.equations.jacobian_key != x.tobytes():
+            # A projected accepted state can make the old tangent uphill.
+            # Refresh at that state before building either the temperature
+            # direction or its population-restoration operator.
+            LOGGER.info('Refreshing the current hot recovery tangent')
+            evaluation = self.proposals.evaluate(x, True)
+            jacobian = evaluation.jacobian
+            self.extra_jacobian_evaluations += 1
+        return self.proposals.direction(x, evaluation, jacobian, radius)
 
     def correction(self, *args):
         if not self.active:

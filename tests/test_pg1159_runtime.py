@@ -11,11 +11,10 @@ from wd_spectra.atmosphere import helium_continuum_atmosphere
 
 def test_damped_real_atom_update_cannot_claim_rate_convergence():
     data = ModelData.default()
-    if any(not path.is_file() for path in required_atomic_files(data, 'extended54-complete')):
+    if any(not path.is_file() for path in required_atomic_files(data)):
         pytest.skip('external PG 1159 atomic data is not installed')
     model, _ = build_model(data, {'He': .52, 'C': .45, 'O': .03},
-        structure_only=True, population_iterations=1,
-        oxygen_atom_preset='extended54-complete')
+        structure_only=True, population_iterations=1)
     model = replace(model, population_nlte_fraction=.1,
         metal_population_damping=1e-8, metal_population_minimum_damping=1e-8,
         helium_population_damping=1e-8, coupled_population_acceleration_depth=0,
@@ -40,11 +39,10 @@ def test_measured_state_is_returned_before_extrapolation(monkeypatch, handoff):
     """Do not let an accelerator move away from an already closed rate state."""
     import wd_spectra.pg1159 as pg
     data = ModelData.default()
-    if any(not path.is_file() for path in required_atomic_files(data, 'extended54-complete')):
+    if any(not path.is_file() for path in required_atomic_files(data)):
         pytest.skip('external PG 1159 atomic data is not installed')
     model, _ = build_model(data, {'He': .52, 'C': .45, 'O': .03},
-        structure_only=True, population_iterations=3,
-        oxygen_atom_preset='extended54-complete')
+        structure_only=True, population_iterations=3)
     model = replace(model, population_nlte_fraction=.1 if handoff else 0.,
         metal_population_minimum_iterations=1,
         coupled_population_acceleration_depth=20,
@@ -80,11 +78,10 @@ def test_iteration_limit_returns_last_measured_input(monkeypatch):
     """An unfinished Anderson proposal must not become the restart state."""
     import wd_spectra.pg1159 as pg
     data = ModelData.default()
-    if any(not path.is_file() for path in required_atomic_files(data, 'extended54-complete')):
+    if any(not path.is_file() for path in required_atomic_files(data)):
         pytest.skip('external PG 1159 atomic data is not installed')
     model, _ = build_model(data, {'He': .52, 'C': .45, 'O': .03},
-        structure_only=True, population_iterations=2,
-        oxygen_atom_preset='extended54-complete')
+        structure_only=True, population_iterations=2)
     model = replace(model, population_nlte_fraction=.1,
         metal_population_minimum_iterations=1,
         coupled_population_acceleration_depth=20,

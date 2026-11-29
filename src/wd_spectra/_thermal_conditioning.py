@@ -12,6 +12,12 @@ from .nonlinear import NonlinearEvaluation, RecoverableEvaluationError
 
 _LOGGER = logging.getLogger(__name__)
 
+# Fast (speculative) pseudo-time control: the largest ln(T) change per sweep,
+# and the fraction of the local tolerance below which the largest local
+# energy defect must fall before the solve returns to the static equations.
+FAST_CONTROL_MAXIMUM_TEMPERATURE_STEP = 0.12
+FAST_CONTROL_HANDOFF_TOLERANCE_FRACTION = 0.25
+
 
 def equilibrated_direction(matrix, residual):
     """Unpenalized square solve with row and column equilibration."""
@@ -68,8 +74,6 @@ def thermal_condition(
     maximum_sweeps=40,
     local_tolerance=3e-3,
     maximum_temperature_step=0.04,
-    fast_temperature_step=0.12,
-    fast_tolerance_fraction=0.25,
     callback=None,
 ):
     """Take bounded linearly implicit thermal steps, then return to static solve.
@@ -83,11 +87,12 @@ def thermal_condition(
     the first (cautious) sweep lowers the largest local energy defect, later
     sweeps are tried speculatively with fast control: only the stationary
     state matters, so every accepted step doubles the pseudo-time step, the
-    bound is ``fast_temperature_step`` and the handoff requires the defect to
-    fall below ``fast_tolerance_fraction * local_tolerance``.  The first fast
-    sweep that fails to lower the defect discards all fast sweeps and resumes
-    from the state and step after the first sweep with cautious control, so
-    any non-monotone case returns exactly the cautious trajectory.
+    bound is ``FAST_CONTROL_MAXIMUM_TEMPERATURE_STEP`` and the handoff
+    requires the defect to fall below
+    ``FAST_CONTROL_HANDOFF_TOLERANCE_FRACTION * local_tolerance``.  The first
+    fast sweep that fails to lower the defect discards all fast sweeps and
+    resumes from the state and step after the first sweep with cautious
+    control, so any non-monotone case returns exactly the cautious trajectory.
     """
     state = np.asarray(initial).copy()
     step = 1.0
@@ -106,7 +111,9 @@ def thermal_condition(
         base = evaluate(state, True)
         p = base.payload
         base_energy = float(np.max(abs(p["cell_energy_balance_relative_residual"])))
-        if base_energy < local_tolerance * (fast_tolerance_fraction if fast else 1.0):
+        if base_energy < local_tolerance * (
+            FAST_CONTROL_HANDOFF_TOLERANCE_FRACTION if fast else 1.0
+        ):
             reason = "local-balance-handoff"
             break
         target = STEFAN_BOLTZMANN * p["atmosphere"].effective_temperature ** 4
@@ -133,7 +140,11 @@ def thermal_condition(
                 / target,
             )
         )
-        bound = fast_temperature_step if fast else maximum_temperature_step
+        bound = (
+            FAST_CONTROL_MAXIMUM_TEMPERATURE_STEP
+            if fast
+            else maximum_temperature_step
+        )
         accepted = False
         rolled_back = False
         # The representability check is the real lower bound; this finite

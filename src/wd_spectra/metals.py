@@ -1,19 +1,20 @@
-"""LTE populations and line opacity for trace metals in white dwarfs.
+"""LTE populations and line opacity of metals in white-dwarf atmospheres.
 
 Atomic levels and transition probabilities are read from the open Stout
-database distributed by the Atomic Line List project.  The thermodynamic
-ionization balance is solved simultaneously with charge neutrality.  For
-cool helium-rich atmospheres, the first ionization potential can optionally
-include the density-dependent depression calculated by Blouin et al. (2018).
+database distributed by the Atomic Line List project, with checksum-pinned,
+independently corroborated Kurucz supplements; the DZ and DAZ presets also
+replace exactly matched transitions with evaluated NIST ASD values.  The
+ionization balance is solved simultaneously with charge neutrality.  In dense
+helium it includes the ionization-potential depression of Blouin et al.
+(2018), and the partition functions can use occupation probabilities.
 
-Ground-state photoionization uses the analytic fits of Verner et al. (1996).
-Both bound-bound and bound-free opacity can be included consistently in the
-non-gray helium structure iteration as well as in the final formal solution.
-The public Mg I--He red-wing table and provenance-explicit figure-profile
-bridges cover the first strong unified profiles.  Ca II H/K can additionally
-interpolate the published 4000--10,000-K figure curves at one density; the
-missing density grid and other dense-helium resonance profiles remain
-important future work.
+Ground-state photoionization uses the analytic fits of Verner et al. (1996);
+the level-resolved TOPbase/TLUSTY cross sections are read in ``d6``.  Lines
+are Voigt profiles with radiative, neutral-H/He and electron-impact Stark
+widths.  The strongest resonance lines in dense helium use unified profiles:
+the Allard Mg I 2852 red wing, the Blouin et al. Ca I 4227 table, computed
+Mg II h&k, Ca II H&K and Na I D grids, and Si II 1260 and Mg I b profiles.
+The same opacity serves the structure iteration and the formal solution.
 """
 
 from __future__ import annotations
@@ -70,6 +71,7 @@ EV_TO_ERG = 1.602_176_634e-12
 WAVENUMBER_TO_ERG = PLANCK * LIGHT_SPEED
 EV_TO_WAVENUMBER = EV_TO_ERG / WAVENUMBER_TO_ERG
 BOHR_RADIUS_CM = 5.291_772_105_44e-9
+# Source URLs and SHA-256 checksums of external data files (provenance).
 STOUT_ARCHIVE_URL = "https://linelist.pa.uky.edu/newpage/downloads/stout.tar.gz"
 STOUT_ARCHIVE_SHA256 = "6be3a8ee145aa9364e06eec25348a3ac65cdcaf68951c52203b9bd7a4413341e"
 KURUCZ_CR_II_SHA256 = "6f0c4d0e01421fb0549ddbcf5649af391ca9b930e4e83e693e662d5874505205"
@@ -99,13 +101,18 @@ BARKLEM_NEUTRAL_H_BROADENING_SHA256 = (
 # must sample the same support or trapezoidal frequency integration assigns
 # broad wavelength intervals to unresolved wing values.
 METAL_LINE_MINIMUM_HALF_WINDOW_ANGSTROM = 0.25
+# Neutral-He and neutral-H impact rate coefficients (cm^3 s^-1 at 10^4 K,
+# scaled as T^0.3) of LTE lines that have neither a tabulated van der Waals
+# width nor an Unsold estimate.
+_FALLBACK_HELIUM_IMPACT_RATE_COEFFICIENT_CM3_S = 1.0e-9
+_FALLBACK_HYDROGEN_IMPACT_RATE_COEFFICIENT_CM3_S = 1.0e-9
 # Maximum profile half-window of the hot NLTE metal lines (light_metal_nlte),
 # as a fraction of a line's central wavelength.  The impact (Lorentz)
 # approximation fails at detunings approaching the line frequency itself.
 # Without this bound the Stark-broadened high-Rydberg Delta-n=1 lines of
 # O IV-O VI (FWHM up to ~1e4 A at 2-6 micron) extend their Lorentz wings across
-# the entire spectrum and act as a spurious UV/optical pseudo-continuum (the
-# PG 1159-035 audit of 2026-09-24).  The LTE metal-line path is not bounded:
+# the entire spectrum and act as a spurious UV/optical pseudo-continuum (seen
+# in PG 1159-035 models).  The LTE metal-line path is not bounded:
 # pressure-broadened wings in cool dense atmospheres (DQ) are genuine opacity.
 # Must match LINE_WINDOW_MAX_FRACTION in csrc/rt_core.c.
 LINE_WINDOW_MAX_FRACTION = 0.1
@@ -763,35 +770,11 @@ _O_I_EXCITED_CORE_3D_TRANSITIONS = (
 )
 
 
-# CI-chondrite number ratios relative to calcium from columns 5--6 of
-# Lodders (2003), ApJ 591, 1220, Table 1.  Blouin, Dufour & Allard (2018)
-# scale otherwise unconstrained elements from C through Cu this way in their
-# Ross 640 and LP 658-2 validation models.  We retain the subset currently
-# covered by the LTE/Stout implementation; individually measured abundances
-# should be supplied as overrides.
-CHONDRITIC_LOG_NUMBER_RATIO_TO_CA = MappingProxyType(
-    {
-        "C": np.log10(7.724e5 / 5.968e4),
-        "O": np.log10(7.552e6 / 5.968e4),
-        "Na": np.log10(5.747e4 / 5.968e4),
-        "Mg": np.log10(1.040e6 / 5.968e4),
-        "Al": np.log10(8.308e4 / 5.968e4),
-        "Si": np.log10(1.000e6 / 5.968e4),
-        "Ca": 0.0,
-        "Ti": np.log10(2.422e3 / 5.968e4),
-        "Cr": np.log10(1.313e4 / 5.968e4),
-        "Fe": np.log10(8.632e5 / 5.968e4),
-        "Ni": np.log10(4.780e4 / 5.968e4),
-    }
-)
-
-
 # Atomic weights are used only for thermal Doppler widths.  Ionization
 # energies are NIST ASD 5.12 ground-state values in eV; entry k ionizes
 # charge k to charge k+1.  The PG1159 trace mixture (F, Mg, Si, P, S, Ar,
-# Ca, and Fe) now has a complete ladder through its bare nucleus so its LTE
-# line blanketing cannot be spuriously trapped in the highest low ion loaded
-# for the earlier cool-DZ milestone.
+# Ca, and Fe) has a complete ladder through its bare nucleus so its LTE
+# line blanketing cannot be spuriously trapped in a low ion.
 ATOMIC_MASS_U = MappingProxyType(
     {
         "C": 12.011,
@@ -1085,9 +1068,7 @@ class AtomicTransition:
     # Optional unified (non-impact) neutral-He line profile replacing the
     # Lorentzian He broadening of this line in helium atmospheres; see
     # atomic_database_with_si_ii_he_unified_profile.
-    helium_unified_profile: (
-        "SiIIHeUnifiedProfile | MgIbHeUnifiedProfile | MgIbHeComputedProfile | None"
-    ) = None
+    helium_unified_profile: "SiIIHeUnifiedProfile | MgIbHeComputedProfile | None" = None
     independently_validated_supplement: bool = False
     # Exponent of (T / 10^4 K) that scales ``electron_stark_rate_coefficient_cm3_s``.
     # ``None`` keeps the Kurucz convention, 1/6.
@@ -1455,9 +1436,8 @@ class MetalLTEState:
     # Bulk helium of a metal mixture (``composition_mode == "bulk"``).
     log_helium_abundance: float | None = None
     trace_helium_state: HeliumLTEState | None = None
-    # n(HeH+) of trace hydrogen in a helium host when H+ + He <-> HeH+ is
-    # included (``include_helium_hydride_ion``); the trace-H proton_density
-    # then counts free protons only.
+    # n(HeH+) of trace hydrogen in a helium host (H+ + He <-> HeH+); the
+    # trace-H proton_density counts free protons only.
     helium_hydride_ion_density: FloatArray | None = None
     composition_mode: Literal["trace", "bulk"] = "trace"
     mass_fraction: Mapping[str, float] | None = None
@@ -1648,98 +1628,6 @@ class MgHeRedWingTable:
         return result
 
 
-@dataclass(frozen=True)
-class MgIIHeProfileTable:
-    """Absolute cross section for the summed Mg II h/k lines in helium.
-
-    Each instance represents one published temperature/density condition.
-    The impact-limit density scaling is linear below that condition and held
-    at the tabulated value above it, where a linear extrapolation would omit
-    multiple-perturber terms. Temperature is not extrapolated, making these
-    optional, provenance-explicit bridges until the authors' multidimensional
-    profile grid is publicly available.
-    """
-
-    wavelength_angstrom: FloatArray
-    cross_section_cm2: FloatArray
-    temperature_kelvin: float = 8000.0
-    helium_density_cm3: float = 2.0e21
-    source: str = (
-        "Allard et al. 2018 A&A 619 A152 Fig. 7 vector data; "
-        "Mg II calculation from Allard et al. 2016 A&A 593 A13"
-    )
-    continue_fitted_log_linear_tails: bool = False
-
-    def cross_section(
-        self,
-        wavelength_angstrom: ArrayLike,
-        helium_density: ArrayLike,
-        temperature: ArrayLike | None = None,
-    ) -> FloatArray:
-        # Single-condition table: the local temperature is not used.
-        del temperature
-        wavelength = np.asarray(wavelength_angstrom, dtype=np.float64)
-        density = np.asarray(helium_density, dtype=np.float64)
-        if wavelength.ndim != 1:
-            raise ValueError("wavelength_angstrom must be one dimensional")
-        if (
-            np.any(~np.isfinite(wavelength)) or np.any(wavelength <= 0.0)
-            or np.any(~np.isfinite(density)) or np.any(density < 0.0)
-        ):
-            raise ValueError("wavelength and helium density must be physical")
-        sigma = np.interp(
-            wavelength, self.wavelength_angstrom, self.cross_section_cm2,
-            left=0.0, right=0.0,
-        )
-        if self.continue_fitted_log_linear_tails:
-            # The figure is clipped while both wings are still nonzero.
-            # Continue its local logarithmic slope, rather than treating the
-            # panel limits as opacity edges or imposing an unrelated power
-            # law. The final ordinary profile supplies the asymptotic floor.
-            count = min(12, self.wavelength_angstrom.size)
-            blue_slope = float(np.polyfit(
-                self.wavelength_angstrom[:count],
-                np.log(np.maximum(
-                    self.cross_section_cm2[:count],
-                    np.finfo(np.float64).tiny,
-                )),
-                1,
-            )[0])
-            red_slope = float(np.polyfit(
-                self.wavelength_angstrom[-count:],
-                np.log(np.maximum(
-                    self.cross_section_cm2[-count:],
-                    np.finfo(np.float64).tiny,
-                )),
-                1,
-            )[0])
-            blue = wavelength < self.wavelength_angstrom[0]
-            red = wavelength > self.wavelength_angstrom[-1]
-            if np.any(blue):
-                sigma[blue] = self.cross_section_cm2[0] * (
-                    np.exp(np.clip(
-                        max(blue_slope, 0.0)
-                        * (wavelength[blue] - self.wavelength_angstrom[0]),
-                        -745.0,
-                        0.0,
-                    ))
-                )
-            if np.any(red):
-                sigma[red] = self.cross_section_cm2[-1] * (
-                    np.exp(np.clip(
-                        min(red_slope, 0.0)
-                        * (wavelength[red] - self.wavelength_angstrom[-1]),
-                        -745.0,
-                        0.0,
-                    ))
-                )
-        density_scale = np.minimum(
-            density[np.newaxis, ...] / self.helium_density_cm3,
-            1.0,
-        )
-        return sigma.reshape((-1,) + (1,) * density.ndim) * density_scale
-
-
 class UnifiedIonicHeProfileGrid:
     """Resonance-doublet + He unified-profile cross sections on a (T, n_He) grid.
 
@@ -1842,261 +1730,6 @@ class UnifiedIonicHeProfileGrid:
         )
         result *= scale[np.newaxis, :]
         return result.reshape((wavelength.size,) + density.shape)
-
-
-@dataclass(frozen=True)
-class CaIIHeProfileTable(MgIIHeProfileTable):
-    """Summed Ca II H&K profile at the condition plotted by Blouin et al."""
-
-    temperature_kelvin: float = 6000.0
-    helium_density_cm3: float = 1.0e22
-    source: str = "Blouin, Dufour & Allard 2018, ApJ 863, 184, Fig. 1 vector data"
-    wavelength_by_temperature: Mapping[float, FloatArray] | None = None
-    cross_section_by_temperature: Mapping[float, FloatArray] | None = None
-    wavelength_by_condition: Mapping[tuple[float, float], FloatArray] | None = None
-    cross_section_by_condition: Mapping[tuple[float, float], FloatArray] | None = None
-
-    def cross_section(
-        self,
-        wavelength_angstrom: ArrayLike,
-        helium_density: ArrayLike,
-        temperature: ArrayLike | None = None,
-    ) -> FloatArray:
-        """Interpolate the vector curve with continuous fitted tails.
-
-        The plotted panel ends at 3700 and 4300 A while the red curve remains
-        nonzero at both boundaries.  Those are plot limits, not opacity edges.
-        Continue the local logarithmic slope at each endpoint so the optional
-        figure bridge cannot introduce flux steps. The ordinary impact
-        profile supplies the asymptotic opacity outside this bridge.
-        """
-
-        wavelength = np.asarray(wavelength_angstrom, dtype=np.float64)
-        density = np.asarray(helium_density, dtype=np.float64)
-        local_temperature = (
-            None if temperature is None
-            else np.asarray(temperature, dtype=np.float64)
-        )
-        if wavelength.ndim != 1:
-            raise ValueError("wavelength_angstrom must be one dimensional")
-        if (
-            np.any(~np.isfinite(wavelength)) or np.any(wavelength <= 0.0)
-            or np.any(~np.isfinite(density)) or np.any(density < 0.0)
-            or (
-                local_temperature is not None
-                and (
-                    np.any(~np.isfinite(local_temperature))
-                    or np.any(local_temperature <= 0.0)
-                )
-            )
-        ):
-            raise ValueError(
-                "wavelength, helium density, and temperature must be physical"
-            )
-
-        if (
-            self.wavelength_by_condition is not None
-            and self.cross_section_by_condition is not None
-            and local_temperature is not None
-        ):
-            local_temperature, density = np.broadcast_arrays(
-                local_temperature, density
-            )
-            conditions = tuple(self.wavelength_by_condition)
-            grid_temperature = np.asarray(
-                sorted({condition[0] for condition in conditions}),
-                dtype=np.float64,
-            )
-            grid_density = np.asarray(
-                sorted({condition[1] for condition in conditions}),
-                dtype=np.float64,
-            )
-            if grid_temperature.size < 2 or grid_density.size < 2:
-                raise ValueError(
-                    "Ca II--He condition grid needs at least two temperatures "
-                    "and two densities"
-                )
-            expected = {
-                (float(grid_t), float(grid_n))
-                for grid_t in grid_temperature
-                for grid_n in grid_density
-            }
-            if set(conditions) != expected:
-                raise ValueError("Ca II--He condition grid must be rectangular")
-            clipped_temperature = np.clip(
-                local_temperature, grid_temperature[0], grid_temperature[-1]
-            )
-            clipped_density = np.clip(
-                density, grid_density[0], grid_density[-1]
-            )
-            result = np.zeros(
-                (wavelength.size,) + local_temperature.shape,
-                dtype=np.float64,
-            )
-            flat_result = result.reshape(wavelength.size, -1)
-            tiny = np.finfo(np.float64).tiny
-
-            def bracket(grid: FloatArray, value: float) -> tuple[int, int, float]:
-                upper = int(np.searchsorted(grid, value, side="right"))
-                upper = min(max(upper, 1), grid.size - 1)
-                lower = upper - 1
-                fraction = (
-                    (np.log(value) - np.log(grid[lower]))
-                    / (np.log(grid[upper]) - np.log(grid[lower]))
-                )
-                return lower, upper, float(fraction)
-
-            for depth, (depth_temperature, depth_density) in enumerate(zip(
-                clipped_temperature.ravel(), clipped_density.ravel()
-            )):
-                t0, t1, ft = bracket(grid_temperature, float(depth_temperature))
-                n0, n1, fn = bracket(grid_density, float(depth_density))
-                corner_sigma = []
-                corner_weight = []
-                for ti, tw in ((t0, 1.0 - ft), (t1, ft)):
-                    for ni, nw in ((n0, 1.0 - fn), (n1, fn)):
-                        condition = (
-                            float(grid_temperature[ti]),
-                            float(grid_density[ni]),
-                        )
-                        corner_sigma.append(np.interp(
-                            wavelength,
-                            self.wavelength_by_condition[condition],
-                            self.cross_section_by_condition[condition],
-                            left=0.0,
-                            right=0.0,
-                        ))
-                        corner_weight.append(tw * nw)
-                corner = np.asarray(corner_sigma)
-                weight = np.asarray(corner_weight)[:, np.newaxis]
-                all_positive = np.all(corner > 0.0, axis=0)
-                flat_result[:, depth] = np.where(
-                    all_positive,
-                    np.exp(np.sum(weight * np.log(np.maximum(corner, tiny)), axis=0)),
-                    np.sum(weight * corner, axis=0),
-                )
-            # Below the least-dense calculation, retain the binary-collision
-            # limit. Above the largest published density, clamp rather than
-            # extrapolating into an uncalculated multiple-perturber regime.
-            low_density_scale = np.minimum(density / grid_density[0], 1.0)
-            return result * low_density_scale[np.newaxis, ...]
-
-        if (
-            self.wavelength_by_temperature is not None
-            and self.cross_section_by_temperature is not None
-            and local_temperature is not None
-        ):
-            local_temperature, density = np.broadcast_arrays(
-                local_temperature, density
-            )
-            grid_temperature = np.asarray(
-                sorted(self.wavelength_by_temperature), dtype=np.float64
-            )
-            if grid_temperature.size < 2:
-                raise ValueError(
-                    "Ca II--He temperature grid needs at least two temperatures"
-                )
-            clipped_temperature = np.clip(
-                local_temperature,
-                grid_temperature[0],
-                grid_temperature[-1],
-            )
-            result = np.zeros(
-                (wavelength.size,) + local_temperature.shape,
-                dtype=np.float64,
-            )
-            flat_result = result.reshape(wavelength.size, -1)
-            tiny = np.finfo(np.float64).tiny
-            for depth, depth_temperature in enumerate(
-                clipped_temperature.ravel()
-            ):
-                upper = int(np.searchsorted(
-                    grid_temperature, depth_temperature, side="right"
-                ))
-                upper = min(max(upper, 1), grid_temperature.size - 1)
-                lower = upper - 1
-                lower_temperature = float(grid_temperature[lower])
-                upper_temperature = float(grid_temperature[upper])
-                sigma_pair = []
-                for table_temperature in (
-                    lower_temperature, upper_temperature
-                ):
-                    sigma_pair.append(np.interp(
-                        wavelength,
-                        self.wavelength_by_temperature[table_temperature],
-                        self.cross_section_by_temperature[table_temperature],
-                        left=0.0,
-                        right=0.0,
-                    ))
-                fraction = (
-                    (np.log(depth_temperature) - np.log(lower_temperature))
-                    / (
-                        np.log(upper_temperature)
-                        - np.log(lower_temperature)
-                    )
-                )
-                both_positive = (
-                    (sigma_pair[0] > 0.0) & (sigma_pair[1] > 0.0)
-                )
-                flat_result[:, depth] = np.where(
-                    both_positive,
-                    np.exp(
-                        (1.0 - fraction)
-                        * np.log(np.maximum(sigma_pair[0], tiny))
-                        + fraction
-                        * np.log(np.maximum(sigma_pair[1], tiny))
-                    ),
-                    (1.0 - fraction) * sigma_pair[0]
-                    + fraction * sigma_pair[1],
-                )
-            density_scale = np.minimum(
-                density / self.helium_density_cm3, 1.0
-            )
-            return result * density_scale[np.newaxis, ...]
-
-        sigma = np.interp(
-            wavelength, self.wavelength_angstrom, self.cross_section_cm2
-        )
-        count = min(12, self.wavelength_angstrom.size)
-        blue_slope = float(np.polyfit(
-            self.wavelength_angstrom[:count],
-            np.log(np.maximum(
-                self.cross_section_cm2[:count], np.finfo(np.float64).tiny
-            )),
-            1,
-        )[0])
-        red_slope = float(np.polyfit(
-            self.wavelength_angstrom[-count:],
-            np.log(np.maximum(
-                self.cross_section_cm2[-count:], np.finfo(np.float64).tiny
-            )),
-            1,
-        )[0])
-        blue = wavelength < self.wavelength_angstrom[0]
-        red = wavelength > self.wavelength_angstrom[-1]
-        if np.any(blue):
-            sigma[blue] = self.cross_section_cm2[0] * (
-                np.exp(np.clip(
-                    max(blue_slope, 0.0)
-                    * (wavelength[blue] - self.wavelength_angstrom[0]),
-                    -745.0,
-                    0.0,
-                ))
-            )
-        if np.any(red):
-            sigma[red] = self.cross_section_cm2[-1] * (
-                np.exp(np.clip(
-                    min(red_slope, 0.0)
-                    * (wavelength[red] - self.wavelength_angstrom[-1]),
-                    -745.0,
-                    0.0,
-                ))
-            )
-        density_scale = np.minimum(
-            density[np.newaxis, ...] / self.helium_density_cm3,
-            1.0,
-        )
-        return sigma.reshape((-1,) + (1,) * density.ndim) * density_scale
 
 
 @dataclass(frozen=True)
@@ -2290,57 +1923,6 @@ def _canonical_element(element: str) -> str:
     if symbol not in ATOMIC_MASS_U:
         raise ValueError(f"unsupported element {element!r}; choose {tuple(ATOMIC_MASS_U)}")
     return symbol
-
-
-def chondritic_metal_abundances(
-    log_ca_over_host: float,
-    *,
-    overrides: Mapping[str, float] | None = None,
-    elements: Iterable[str] | None = None,
-) -> dict[str, float]:
-    """Return a supported CI-chondrite mixture on a Ca/host scale.
-
-    Parameters are logarithmic number ratios relative to the atmosphere's
-    host species (normally He). ``overrides`` is intended for elements whose
-    photospheric abundances were measured independently. This reproduces the
-    composition convention used for otherwise unconstrained elements in the
-    Blouin et al. (2018) Ross 640 and LP 658-2 models, rather than silently
-    treating omitted metals as absent.
-    """
-
-    if not np.isfinite(log_ca_over_host):
-        raise ValueError("log_ca_over_host must be finite")
-    requested = (
-        tuple(CHONDRITIC_LOG_NUMBER_RATIO_TO_CA)
-        if elements is None
-        else tuple(_canonical_element(value) for value in elements)
-    )
-    unsupported = sorted(
-        set(requested) - set(CHONDRITIC_LOG_NUMBER_RATIO_TO_CA)
-    )
-    if unsupported:
-        raise ValueError(
-            "no Lodders CI-chondrite ratio is available for "
-            + ", ".join(unsupported)
-        )
-    result = {
-        element: float(
-            log_ca_over_host + CHONDRITIC_LOG_NUMBER_RATIO_TO_CA[element]
-        )
-        for element in requested
-    }
-    for element, abundance in (overrides or {}).items():
-        symbol = _canonical_element(element)
-        if symbol not in CHONDRITIC_LOG_NUMBER_RATIO_TO_CA:
-            raise ValueError(f"unsupported chondritic abundance override: {symbol}")
-        if not np.isfinite(abundance):
-            raise ValueError(f"abundance override for {symbol} must be finite")
-        if symbol not in result:
-            raise ValueError(
-                f"abundance override for {symbol} is not among the requested elements"
-            )
-        result[symbol] = float(abundance)
-    return result
 
 
 def _level_term_label(label: str) -> str:
@@ -3625,105 +3207,6 @@ def augment_oxygen_i_excited_core_3d_transitions(
     )
 
 
-def atomic_database_with_melendez_barbuy_feii_oscillator_strengths(
-    database: AtomicDatabase,
-) -> AtomicDatabase:
-    """Apply the Melendez--Barbuy (2009) optical Fe II ``gf`` values.
-
-    Their 142-line compilation combines laboratory normalization with
-    theoretical relative strengths within each multiplet and was validated
-    against very high signal-to-noise stellar spectra.  Klein et al. (2011)
-    used the same values through VALD for PG 1225-079.  Only transitions that
-    match both wavelength and lower-level excitation energy are replaced;
-    all unmatched Stout transitions and all Stout levels are retained.  The
-    Einstein A value is rescaled with the oscillator strength so natural
-    damping remains internally consistent.  The accompanying published C6
-    values are bundled for provenance but are not applied here because the
-    conversion to a He-perturber impact width is a separate profile choice.
-    """
-
-    key = ("Fe", 1)
-    if key not in database.ions:
-        return database
-    if "Melendez & Barbuy (2009)" in database.ions[key].source:
-        return database
-    resource = files("wd_spectra").joinpath(
-        "data/atomic/feii_melendez_barbuy_2009.dat"
-    )
-    records: list[tuple[float, float, float]] = []
-    with resource.open("r", encoding="ascii") as stream:
-        for raw_line in stream:
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
-            fields = line.split()
-            if len(fields) != 5:
-                raise ValueError("malformed Melendez--Barbuy Fe II data row")
-            air_wavelength, lower_excitation, log_gf = map(float, fields[:3])
-            records.append((
-                _physical_air_to_vacuum_scalar(air_wavelength),
-                lower_excitation,
-                log_gf,
-            ))
-
-    ion = database.ions[key]
-    levels = {level.index: level for level in ion.levels}
-    updated = list(ion.transitions)
-    used_transition_indices: set[int] = set()
-    matched_records = 0
-    for wavelength, lower_excitation, log_gf in records:
-        candidates: list[int] = []
-        for index, transition in enumerate(ion.transitions):
-            if index in used_transition_indices:
-                continue
-            lower = levels.get(transition.lower_index)
-            if lower is None:
-                continue
-            lower_excitation_stout = (
-                lower.energy_wavenumber / EV_TO_WAVENUMBER
-            )
-            if (
-                abs(transition.wavelength_vacuum_angstrom - wavelength) <= 0.04
-                and abs(lower_excitation_stout - lower_excitation) <= 0.015
-            ):
-                candidates.append(index)
-        if len(candidates) != 1:
-            continue
-        index = candidates[0]
-        transition = ion.transitions[index]
-        lower_weight = levels[transition.lower_index].statistical_weight
-        oscillator_strength = 10.0**log_gf / lower_weight
-        scale = (
-            oscillator_strength / transition.absorption_oscillator_strength
-        )
-        updated[index] = replace(
-            transition,
-            absorption_oscillator_strength=oscillator_strength,
-            einstein_a=transition.einstein_a * scale,
-        )
-        used_transition_indices.add(index)
-        matched_records += 1
-
-    if matched_records == 0:
-        return database
-    ions = dict(database.ions)
-    ions[key] = replace(
-        ion,
-        transitions=tuple(updated),
-        source=(
-            f"{ion.source}; {matched_records}/142 optical Fe II gf values "
-            "from Melendez & Barbuy (2009)"
-        ),
-    )
-    return AtomicDatabase(
-        MappingProxyType(ions),
-        source=(
-            f"{database.source}; {matched_records}/142 optical Fe II gf "
-            "values from Melendez & Barbuy (2009)"
-        ),
-    )
-
-
 def _physical_air_to_vacuum_scalar(wavelength_air_angstrom: float) -> float:
     """Convert one ordinary optical air wavelength to vacuum."""
 
@@ -3991,7 +3474,7 @@ def read_kurucz_gf100_atomic_database(
                     first_j = float(line[36:41])
                     first_label = line[41:51].strip()
                     # Kurucz per-ion files have two independently expanded
-                    # layouts in addition to the legacy GF100 columns.  A
+                    # layouts in addition to the original GF100 columns.  A
                     # six-digit second energy widens that field by one
                     # column.  Some alkali labels such as ``2p6.10d 2D`` also
                     # overflow the nominal ten-column first-label field and
@@ -3999,7 +3482,7 @@ def read_kurucz_gf100_atomic_database(
                     # the documented layouts explicitly; silently dropping
                     # the latter otherwise removes Na I n>=10 optical lines.
                     second_layouts = (
-                        (51, 63, 63, 68, 69, 79, 79),  # legacy GF100
+                        (51, 63, 63, 68, 69, 79, 79),  # original GF100
                         (51, 64, 64, 69, 70, 80, 80),  # six-digit energy
                         (52, 64, 64, 69, 70, 80, 80),  # long first label
                         (52, 65, 65, 70, 71, 81, 81),  # both expansions
@@ -4195,8 +3678,8 @@ def read_kurucz_gf100_atomic_database(
         next_index = max(level.index for level in levels) + 1
         # Large Kurucz predicted-line slices can contain millions of records.
         # A linear scan through every accumulated level for every transition
-        # makes ingestion quadratic.  Index levels in the same 0.1-cm^-1
-        # energy / exact-weight tolerance used by the historical matcher.
+        # makes ingestion quadratic.  Index levels in bins of the 0.1-cm^-1
+        # energy / exact-weight matching tolerance.
         level_bins: dict[tuple[int, int], list[AtomicLevel]] = {}
 
         def add_level_to_bins(level: AtomicLevel) -> None:
@@ -4662,107 +4145,6 @@ def atomic_database_with_si_ii_he_unified_profile(
     )
 
 
-class MgIbHeUnifiedProfile:
-    """Unified Mg I b (3s3p 3P_J - 3s4s 3S1) + He profile for one J component.
-
-    Allard et al. (2016, A&A 588, A142) absolute cross sections at 6000 K,
-    recovered from their figure vectors (n_He = 1, 1.75, 2, 3, 4e21 cm^-3;
-    ``scripts/extract_allard_mgib_figure_profiles.py``).  Each curve is used
-    as a shape normalized to unit area; the transition's own oscillator
-    strength sets the strength.  The paper shows J1 coinciding with J0 at
-    1e21 cm^-3, so J1 uses the J0 sequence.  Between tabulated densities the
-    normalized profiles are interpolated linearly in log n_He.  Below 1e21
-    the profile is the impact Lorentzian (Allard's Table 2 widths and shifts,
-    plus ``Gamma_other``) plus the part of the 1e21 profile beyond impact
-    theory (signed, zero integral) scaled by n_He/1e21 (binary collisions),
-    as for Ca I 4227, so the profile is continuous at 1e21.  Above
-    4e21 the 4e21 shape is held: the satellite keeps moving blueward at higher
-    density, which this figure-resolution bridge cannot represent.  The paper
-    finds the wings nearly temperature independent at 4000-8000 K; the 6000-K
-    calculation is used at all temperatures.  Detunings outside the plotted
-    range (-100..1000 cm^-1 at 1e21, to ~1900 cm^-1 at 4e21) carry no unified
-    opacity; the ordinary Voigt line supplies the core by the envelope merge.
-    """
-
-    window_angstrom = 600.0
-    # Allard et al. (2016) Table 2, 6000 K: HWHM and shift per perturber (cm^-1 cm^3).
-    impact_hwhm = {0: 5.37e-20, 1: 5.37e-20, 2: 5.57e-20}
-    impact_shift = {0: 2.79e-20, 1: 2.30e-20, 2: 1.89e-20}
-
-    def __init__(self, path, component: int) -> None:
-        data = np.loadtxt(path, comments="#")
-        if data.ndim != 2 or data.shape[1] != 4:
-            raise ValueError("Mg I b--He table must have four columns")
-        sequence = 0 if component == 1 else component
-        rows = data[data[:, 1] == sequence]
-        self.component = int(component)
-        self.densities = np.unique(rows[:, 0])
-        if self.densities.size < 2:
-            raise ValueError("Mg I b--He table needs at least two densities")
-        self.detuning_cm1 = np.arange(-250.0, 2100.0, 0.5)
-        shapes = []
-        for density in self.densities:
-            curve = rows[rows[:, 0] == density]
-            x, y = curve[:, 2], curve[:, 3]
-            if np.any(np.diff(x) <= 0) or np.any(y < 0) or not np.all(np.isfinite(y)):
-                raise ValueError("Mg I b--He curves must be finite and increasing")
-            area = trapezoid(y, x)
-            shapes.append(np.interp(self.detuning_cm1, x, y, left=0.0, right=0.0) / area)
-        self.shapes = np.array(shapes)          # per cm^-1, unit area
-        self._log_densities = np.log(self.densities)
-        self._reference_hwhm = self.impact_hwhm[self.component] * self.densities[0]
-        self._reference_shift = self.impact_shift[self.component] * self.densities[0]
-        # Signed beyond-impact part of the least-dense profile.  Its integral
-        # is zero, so the low-density profile keeps unit area and equals the
-        # tabulated one at the table edge.
-        self.excess_at_minimum = self.shapes[0] - self._reference_lorentz(self.detuning_cm1)
-        self.source = (
-            "Allard et al. (2016) Mg I b-He unified profiles (6000 K, figure vectors)"
-        )
-
-    def _reference_lorentz(self, detuning):
-        h, d = self._reference_hwhm, self._reference_shift
-        return h / PI / ((detuning - d) ** 2 + h ** 2)
-
-    def profile(self, detuning_cm1, temperature, helium_density, gamma_other):
-        """Profile per unit angular frequency [s], shape (n_detuning, n_depth)."""
-
-        density = np.atleast_1d(np.asarray(helium_density, dtype=np.float64))
-        gamma = np.broadcast_to(np.asarray(gamma_other, dtype=np.float64), density.shape)
-        detuning = np.asarray(detuning_cm1, dtype=np.float64)
-        per_cm = np.zeros((detuning.size, density.size))
-        clipped = np.clip(density, self.densities[0], self.densities[-1])
-        log_n = np.log(np.maximum(clipped, 1.0))
-        index = np.clip(np.searchsorted(self._log_densities, log_n) - 1,
-                        0, self.densities.size - 2)
-        weight = (log_n - self._log_densities[index]) / (
-            self._log_densities[index + 1] - self._log_densities[index])
-        tabulated = np.array([np.interp(detuning, self.detuning_cm1, row, left=0.0, right=0.0)
-                              for row in self.shapes])
-        dense = density >= self.densities[0]
-        per_cm[:, dense] = (
-            (1.0 - weight[dense])[np.newaxis, :] * tabulated[index[dense]].T
-            + weight[dense][np.newaxis, :] * tabulated[index[dense] + 1].T
-        )
-        thin = ~dense
-        if np.any(thin):
-            n = density[thin]
-            hwhm = (self.impact_hwhm[self.component] * n
-                    + gamma[thin] / (4.0 * PI * LIGHT_SPEED))
-            shift = self.impact_shift[self.component] * n
-            lorentz = hwhm / PI / ((detuning[:, np.newaxis] - shift) ** 2 + hwhm ** 2)
-            inside = (detuning >= self.detuning_cm1[0]) & (detuning <= self.detuning_cm1[-1])
-            excess = np.where(
-                inside,
-                np.interp(detuning, self.detuning_cm1, self.excess_at_minimum),
-                -self._reference_lorentz(detuning),
-            )
-            per_cm[:, thin] = np.maximum(
-                lorentz + excess[:, np.newaxis] * (n / self.densities[0]), 0.0
-            )
-        return per_cm / (2.0 * PI * LIGHT_SPEED)
-
-
 class MgIbHeComputedProfile:
     """Unified Mg I b (3s3p 3P_J - 3s4s 3S1) + He profile from a computed (T, n_He) table.
 
@@ -4772,8 +4154,8 @@ class MgIbHeComputedProfile:
     3000-12000 K and n_He = 1e19-1e23 cm^-3.  Each lower-state component (3p b Sigma,
     a Pi) carries its own Boltzmann factor.  The blue satellites at multiples of the
     difference-potential maximum (395 cm^-1) pile up with density: the absorption
-    maximum moves from the line to ~480 cm^-1 at 3e21 and ~1800 cm^-1 at 1e22, which
-    the 4e21-limited figure bridge cannot represent.  Profiles carry their physical
+    maximum moves from the line to ~480 cm^-1 at 3e21 and ~1800 cm^-1 at 1e22, beyond
+    the 6000-K, n_He <= 4e21 curves Allard et al. (2016) published.  Profiles carry their physical
     band area (R-dependent dipoles).  The same shape serves all three J components.
     One upper 4s curve serves both lower components (V_4s = V_Pi + dV_Pi; the Sigma
     difference potential is rebuilt as V_4s - V_Sigma inside 6.4 a0, where Allard's
@@ -4846,19 +4228,21 @@ class MgIbHeComputedProfile:
 def atomic_database_with_mg_i_b_he_unified_profile(
     database: AtomicDatabase, path: str | Path,
 ) -> AtomicDatabase:
-    """Attach the Allard et al. (2016) Mg b--He profiles to Mg I 3p 3P - 4s 3S.
+    """Attach the computed Mg b--He unified profiles to Mg I 3p 3P - 4s 3S.
 
-    Only the three E1 components 3s3p 3P_J - 3s4s 3S1 (5168.8, 5174.1,
-    5185.0 A vacuum) change: their neutral-He broadening becomes the unified
-    profile in helium atmospheres.  Oscillator strengths, populations and
-    other widths are unchanged; other lines are untouched.
+    ``path`` is the :class:`MgIbHeComputedProfile` table
+    (``ModelData.mg_i_b_he_unified_profiles``).  Only the three E1 components
+    3s3p 3P_J - 3s4s 3S1 (5168.8, 5174.1, 5185.0 A vacuum) change: their
+    neutral-He broadening becomes the unified profile in helium atmospheres.
+    Oscillator strengths, populations and other widths are unchanged; other
+    lines are untouched.
     """
 
     ion = database.ions.get(("Mg", 0))
     if ion is None:
         return database
     levels = {level.index: level for level in ion.levels}
-    tables: dict[int, "MgIbHeUnifiedProfile | MgIbHeComputedProfile"] = {}
+    tables: dict[int, MgIbHeComputedProfile] = {}
     changed, attached = [], 0
     for transition in ion.transitions:
         lower = levels.get(transition.lower_index)
@@ -4871,8 +4255,7 @@ def atomic_database_with_mg_i_b_he_unified_profile(
         ):
             j = int(round((lower.statistical_weight - 1.0) / 2.0))
             if j not in tables:
-                tables[j] = (MgIbHeComputedProfile(path, j) if str(path).endswith(".npz")
-                             else MgIbHeUnifiedProfile(path, j))
+                tables[j] = MgIbHeComputedProfile(path, j)
             transition = replace(transition, helium_unified_profile=tables[j])
             attached += 1
         changed.append(transition)
@@ -5396,232 +4779,6 @@ def read_mg_he_red_wing_table(
     )
 
 
-def read_mg_ii_he_profile_table(path: str | Path) -> MgIIHeProfileTable:
-    """Read a two-column Mg II--He wavelength/cross-section table.
-
-    ``T=... K`` and ``n_He=... cm^-3`` tokens in comment headers override
-    the original 8000-K, 2e21-cm^-3 defaults.  Figure-panel tables whose
-    curves remain nonzero at their plotting limits opt into continuous
-    endpoint-log-slope bridge tails rather than acquiring artificial opacity
-    edges at those limits.
-    """
-
-    table_path = Path(path)
-    header = "\n".join(
-        line[1:].strip()
-        for line in table_path.read_text(encoding="utf-8").splitlines()
-        if line.lstrip().startswith("#")
-    )
-    temperature_match = re.search(r"T\s*=\s*([0-9.eE+-]+)\s*K", header)
-    density_match = re.search(
-        r"n_(?:He|\\?mathrm\{He\})\s*=\s*([0-9.eE+-]+)\s*cm\^?-?3",
-        header,
-    )
-    data = np.loadtxt(table_path, comments="#")
-    if data.ndim != 2 or data.shape[1] != 2 or data.shape[0] < 20:
-        raise ValueError("Mg II--He profile must have two columns and at least 20 rows")
-    wavelength = np.asarray(data[:, 0], dtype=np.float64)
-    cross_section = np.asarray(data[:, 1], dtype=np.float64)
-    if (
-        np.any(~np.isfinite(wavelength)) or np.any(wavelength <= 0.0)
-        or np.any(np.diff(wavelength) <= 0.0)
-        or np.any(~np.isfinite(cross_section)) or np.any(cross_section < 0.0)
-    ):
-        raise ValueError("Mg II--He profile values must be finite and physical")
-    temperature = (
-        float(temperature_match.group(1)) if temperature_match else 8000.0
-    )
-    density = float(density_match.group(1)) if density_match else 2.0e21
-    from_truncated_figure_panel = (
-        "Blouin, Dufour & Allard 2018" in header and "Fig. 1" in header
-    )
-    source = next(
-        (line.strip() for line in header.splitlines() if line.strip()),
-        "user-supplied Mg II--He profile",
-    )
-    return MgIIHeProfileTable(
-        wavelength,
-        cross_section,
-        temperature_kelvin=temperature,
-        helium_density_cm3=density,
-        source=source,
-        continue_fitted_log_linear_tails=from_truncated_figure_panel,
-    )
-
-
-def read_ca_ii_he_profile_table(path: str | Path) -> CaIIHeProfileTable:
-    """Read the two-column summed Ca II H&K--He figure profile."""
-
-    table_path = Path(path)
-    header = "\n".join(
-        line[1:].strip()
-        for line in table_path.read_text(encoding="utf-8").splitlines()
-        if line.lstrip().startswith("#")
-    )
-    temperature_match = re.search(r"T\s*=\s*([0-9.eE+-]+)\s*K", header)
-    density_match = re.search(
-        r"n_(?:He|\\?mathrm\{He\})\s*=\s*([0-9.eE+-]+)\s*cm\^?-?3",
-        header,
-    )
-    data = np.loadtxt(table_path, comments="#")
-    if data.ndim != 2 or data.shape[1] != 2 or data.shape[0] < 20:
-        raise ValueError("Ca II--He profile must have two columns and at least 20 rows")
-    wavelength = np.asarray(data[:, 0], dtype=np.float64)
-    cross_section = np.asarray(data[:, 1], dtype=np.float64)
-    if (
-        np.any(~np.isfinite(wavelength)) or np.any(wavelength <= 0.0)
-        or np.any(np.diff(wavelength) <= 0.0)
-        or np.any(~np.isfinite(cross_section)) or np.any(cross_section < 0.0)
-    ):
-        raise ValueError("Ca II--He profile values must be finite and physical")
-    temperature = float(temperature_match.group(1)) if temperature_match else 6000.0
-    density = float(density_match.group(1)) if density_match else 1.0e22
-    source = next(
-        (line.strip() for line in header.splitlines() if line.strip()),
-        "user-supplied Ca II--He profile",
-    )
-    return CaIIHeProfileTable(
-        wavelength,
-        cross_section,
-        temperature_kelvin=temperature,
-        helium_density_cm3=density,
-        source=source,
-    )
-
-
-def read_ca_ii_he_profile_temperature_grid(
-    paths: Iterable[str | Path],
-) -> CaIIHeProfileTable:
-    """Read multiple same-density Ca II--He curves as a temperature grid.
-
-    The available curves were recovered independently from the vector paths
-    of Allard & Alekseev's published figure.  They supply a real temperature
-    dimension but only one helium density.  The returned object therefore
-    interpolates in log temperature and retains the single-table rule of
-    linear density scaling below the published density with no extrapolation
-    above it.
-    """
-
-    tables = tuple(read_ca_ii_he_profile_table(path) for path in paths)
-    if len(tables) < 2:
-        raise ValueError("Ca II--He temperature grid needs at least two tables")
-    densities = np.asarray(
-        [table.helium_density_cm3 for table in tables], dtype=np.float64
-    )
-    if not np.allclose(densities, densities[0], rtol=1.0e-10, atol=0.0):
-        raise ValueError("Ca II--He temperature tables must share one density")
-    temperatures = np.asarray(
-        [table.temperature_kelvin for table in tables], dtype=np.float64
-    )
-    if np.unique(temperatures).size != temperatures.size:
-        raise ValueError("Ca II--He temperature tables must be unique")
-    wavelength_by_temperature = {
-        float(table.temperature_kelvin): table.wavelength_angstrom
-        for table in tables
-    }
-    cross_section_by_temperature = {
-        float(table.temperature_kelvin): table.cross_section_cm2
-        for table in tables
-    }
-    union_wavelength = np.unique(np.concatenate(
-        tuple(wavelength_by_temperature.values())
-    ))
-    reference = min(
-        tables, key=lambda table: abs(table.temperature_kelvin - 6000.0)
-    )
-    reference_cross_section = np.interp(
-        union_wavelength,
-        reference.wavelength_angstrom,
-        reference.cross_section_cm2,
-        left=0.0,
-        right=0.0,
-    )
-    return CaIIHeProfileTable(
-        union_wavelength,
-        reference_cross_section,
-        temperature_kelvin=float(reference.temperature_kelvin),
-        helium_density_cm3=float(densities[0]),
-        source=(
-            "temperature grid assembled from "
-            + "; ".join(table.source for table in tables)
-        ),
-        wavelength_by_temperature=MappingProxyType(
-            wavelength_by_temperature
-        ),
-        cross_section_by_temperature=MappingProxyType(
-            cross_section_by_temperature
-        ),
-    )
-
-
-def read_ca_ii_he_profile_grid(
-    paths: Iterable[str | Path],
-) -> CaIIHeProfileTable:
-    """Read a rectangular temperature-density Ca II--He profile grid.
-
-    Each two-column file must declare ``T=... K`` and ``n_He=... cm^-3`` in
-    its comment header. Cross sections are interpolated logarithmically in
-    temperature and density wherever all four bracketing values are positive.
-    The density dependence is linear below the least-dense calculation and is
-    clamped above the largest published density.
-    """
-
-    tables = tuple(read_ca_ii_he_profile_table(path) for path in paths)
-    if len(tables) < 4:
-        raise ValueError(
-            "Ca II--He temperature-density grid needs at least four tables"
-        )
-    temperatures = sorted({float(table.temperature_kelvin) for table in tables})
-    densities = sorted({float(table.helium_density_cm3) for table in tables})
-    if len(temperatures) < 2 or len(densities) < 2:
-        raise ValueError(
-            "Ca II--He profile grid needs multiple temperatures and densities"
-        )
-    by_condition = {
-        (float(table.temperature_kelvin), float(table.helium_density_cm3)): table
-        for table in tables
-    }
-    expected = {
-        (temperature, density)
-        for temperature in temperatures
-        for density in densities
-    }
-    if len(by_condition) != len(tables) or set(by_condition) != expected:
-        raise ValueError(
-            "Ca II--He profile tables must form a unique rectangular grid"
-        )
-    wavelength_by_condition = {
-        condition: table.wavelength_angstrom
-        for condition, table in by_condition.items()
-    }
-    cross_section_by_condition = {
-        condition: table.cross_section_cm2
-        for condition, table in by_condition.items()
-    }
-    reference_condition = min(
-        expected,
-        key=lambda condition: (
-            abs(np.log(condition[0] / 6000.0))
-            + abs(np.log(condition[1] / 1.0e22))
-        ),
-    )
-    reference = by_condition[reference_condition]
-    return CaIIHeProfileTable(
-        reference.wavelength_angstrom,
-        reference.cross_section_cm2,
-        temperature_kelvin=reference.temperature_kelvin,
-        helium_density_cm3=reference.helium_density_cm3,
-        source=(
-            "temperature-density grid assembled from "
-            + "; ".join(table.source for table in tables)
-        ),
-        wavelength_by_condition=MappingProxyType(wavelength_by_condition),
-        cross_section_by_condition=MappingProxyType(
-            cross_section_by_condition
-        ),
-    )
-
-
 def read_ca_i_he_profile_table(
     path: str | Path,
     temperature_profile_path: str | Path | None = None,
@@ -5885,7 +5042,6 @@ def metal_lte_state(
     include_dense_helium_ionization: bool = True,
     log_hydrogen_abundance: float | None = None,
     occupation_probability_partitions: bool = False,
-    include_helium_hydride_ion: bool = True,
 ) -> MetalLTEState:
     """Solve trace-metal Saha populations and total electron density.
 
@@ -5900,10 +5056,10 @@ def metal_lte_state(
     charge-neutrality equation. This approximation is intended for warm DZA
     validation stars; it deliberately does not claim a cool mixed H/He/H2
     nonideal EOS.
-    ``include_helium_hydride_ion`` adds H+ + He <-> HeH+ to that trace-H
-    balance (helium hosts): HeH+ binds protons at fixed H nuclei, raising the
-    H ionization and the electron density where He is dense and H supplies a
-    share of the electrons (cool, metal-poor DZA atmospheres).
+    In helium hosts that trace-H balance includes H+ + He <-> HeH+: HeH+
+    binds protons at fixed H nuclei, raising the H ionization and the
+    electron density where He is dense and H supplies a share of the
+    electrons (cool, metal-poor DZA atmospheres).
 
     ``occupation_probability_partitions`` (helium hosts) replaces the fixed
     spectroscopic partition cutoff by Hummer--Mihalas occupation
@@ -6042,9 +5198,9 @@ def metal_lte_state(
         hydrogen_charge = np.zeros_like(temperature)
         if log_hydrogen_abundance is not None:
             # Trace-H levels are not dissolved by neutral He.  The HM88
-            # hard-sphere term with r_n = n^2 a_0 removes almost all n >= 6
-            # population in DBA photospheres (N_He ~ 1e20 cm^-3), erasing the
-            # observed Hdelta of WD J1013+0259; it was reverted on 2026-10-01.
+            # hard-sphere term with r_n = n^2 a_0 would remove almost all
+            # n >= 6 population in DBA photospheres (N_He ~ 1e20 cm^-3),
+            # erasing the observed Hdelta of WD J1013+0259.
             # At fixed total H nuclei and total electron density, iterate the
             # occupation-probability partition function and atomic Saha ratio.
             # H2 is negligible for the warm Ross 640 use case and is excluded
@@ -6057,11 +5213,11 @@ def metal_lte_state(
                 temperature,
                 correlated_microfields=True,
             )
-            # H+ + He <-> HeH+ (optional): at fixed total H nuclei the bound
-            # protons multiply the Saha ratio by 1 + K n(He I), and HeH+ is
-            # a singly charged ion in the charge balance.
+            # H+ + He <-> HeH+: at fixed total H nuclei the bound protons
+            # multiply the Saha ratio by 1 + K n(He I), and HeH+ is a singly
+            # charged ion in the charge balance.
             log_hydride_factor = np.zeros_like(temperature)
-            if include_helium_hydride_ion and helium_fraction is not None:
+            if helium_fraction is not None:
                 log_hydride_factor = np.log1p(
                     helium_hydride_ion_formation_constant(temperature)
                     * helium_density * helium_fraction[0]
@@ -6381,7 +5537,7 @@ def metal_lte_state(
         trace_hydrogen_state=trace_hydrogen_state,
         helium_hydride_ion_density=(
             np.asarray(hydride_ion)
-            if trace_hydrogen is not None and include_helium_hydride_ion
+            if trace_hydrogen is not None
             else None
         ),
         metal_level_dissolution=bool(occupation_probability_partitions),
@@ -6446,9 +5602,9 @@ def helium_metal_lte_state_from_mass_fractions(
     functions are retained as the thermodynamic reference; C/O partition
     functions come from the loaded Stout levels.
 
-    This is the composition closure for the first PG 1159 milestone.  It is
-    intentionally an LTE reference state: the later NLTE solver scales it by
-    ion/level departure coefficients.
+    This is the PG 1159 composition closure.  It is intentionally an LTE
+    reference state: the NLTE solver scales it by ion/level departure
+    coefficients.
     """
 
     helium = atmosphere.helium_lte_state
@@ -8618,7 +7774,6 @@ def metal_rydberg_transition_survival_probability(
     correlated_microfields: bool = True,
     neutral_perturber_number_density: Mapping[str, ArrayLike] | None = None,
     neutral_perturber_radius_cm: Mapping[str, float] | None = None,
-    continuum_cutoff_probability: float | None = None,
     level_survival_cache: dict | None = None,
 ) -> FloatArray:
     """Return the Q-MHD survival factor for a metal transition.
@@ -8639,14 +7794,6 @@ def metal_rydberg_transition_survival_probability(
     probabilities are then computed once per level instead of once per line.
     """
 
-    if (
-        continuum_cutoff_probability is not None
-        and (
-            not np.isfinite(continuum_cutoff_probability)
-            or not 0.0 < continuum_cutoff_probability < 1.0
-        )
-    ):
-        raise ValueError("the continuum-cutoff probability must lie in (0, 1)")
     electron_density, temperature = np.broadcast_arrays(
         np.asarray(electron_density, dtype=np.float64),
         np.asarray(temperature_kelvin, dtype=np.float64),
@@ -8677,181 +7824,12 @@ def metal_rydberg_transition_survival_probability(
 
     lower_survival = level_survival(lower_level)
     upper_survival = level_survival(upper_level)
-    survival = np.clip(
+    return np.clip(
         upper_survival
         / np.maximum(lower_survival, np.finfo(np.float64).tiny),
         0.0,
         1.0,
     )
-    if continuum_cutoff_probability is not None:
-        # A sharp continuum edge is a useful alternative to treating every
-        # microfield realization as a separately weakened line.  The natural
-        # 50-percent choice places the edge at the median critical field and
-        # introduces no energy or density fitted to an individual spectrum.
-        survival = (
-            survival >= continuum_cutoff_probability
-        ).astype(np.float64)
-    return survival
-
-
-def oxygen_i_dissolved_series_mass_absorption_coefficient(
-    atmosphere: Atmosphere,
-    wavelength_angstrom: ArrayLike,
-    atomic_database: AtomicDatabase,
-    metal_state: MetalLTEState,
-    *,
-    minimum_upper_effective_n: float = 6.5,
-    correlated_microfields: bool = True,
-    continuum_cutoff_probability: float | None = None,
-) -> FloatArray:
-    """Redistribute dissolved O I 3p 5P--nd 5Do oscillator strength.
-
-    Each fine-structure component is assigned its own Rydberg-series cell,
-    bounded by the midpoints to the adjacent observed members and by the
-    series limit on the blue side of the highest retained member.  The
-    dissolved fraction of that component is placed in a triangular profile
-    whose wavelength integral is unity.  Consequently its frequency-
-    integrated cross section is exactly ``pi e^2 f / (m_e c)`` times the
-    local dissolved fraction.  This is a conservative alternative to using
-    a threshold photoionization cross section as a proxy for missing line
-    strength; no line or object-specific amplitude is fitted.
-
-    The present implementation is intentionally restricted to the observed
-    O I sequence implicated in the J1637 comparison.  General complex-atom
-    series identification requires parent-term information not carried by
-    every Stout level label.
-    """
-
-    wavelength = np.asarray(wavelength_angstrom, dtype=np.float64)
-    if (
-        wavelength.ndim != 1
-        or np.any(~np.isfinite(wavelength))
-        or np.any(wavelength <= 0.0)
-        or np.any(np.diff(wavelength) <= 0.0)
-    ):
-        raise ValueError("wavelength_angstrom must be finite, positive, and increasing")
-    if (
-        not np.isfinite(minimum_upper_effective_n)
-        or minimum_upper_effective_n <= 0.0
-    ):
-        raise ValueError("minimum upper effective n must be finite and positive")
-    ion = atomic_database.ions.get(("O", 0))
-    if ion is None or ion.ionization_energy_ev is None:
-        return np.zeros((wavelength.size, atmosphere.n_depth), dtype=np.float64)
-    levels = {level.index: level for level in ion.levels}
-    series: dict[tuple[int, str], list[tuple[float, AtomicTransition, float]]] = {}
-    for line in ion.transitions:
-        lower = levels.get(line.lower_index)
-        upper = levels.get(line.upper_index)
-        if lower is None or upper is None or ".3p.(5P<" not in lower.label:
-            continue
-        match = re.search(r"\.(\d+)d\.\(5Do<([^>]+)>\)", upper.label)
-        if match is None:
-            continue
-        binding_energy_ev = (
-            ion.ionization_energy_ev
-            - upper.energy_wavenumber / EV_TO_WAVENUMBER
-        )
-        if binding_energy_ev <= 0.0:
-            continue
-        effective_n = float(np.sqrt(_RYDBERG_ENERGY_EV / binding_energy_ev))
-        series.setdefault((lower.index, match.group(2)), []).append(
-            (line.wavelength_vacuum_angstrom, line, effective_n)
-        )
-
-    result = np.zeros((wavelength.size, atmosphere.n_depth), dtype=np.float64)
-    integrated_cross_section = PI * ELEMENTARY_CHARGE_ESU**2 / (
-        ELECTRON_MASS * LIGHT_SPEED
-    )
-    lower_population_cache: dict[int, FloatArray] = {}
-    populations = metal_state.ion_number_density.get("O")
-    if populations is None or populations.shape[0] == 0:
-        return result
-    charged_perturber_density = metal_ionic_microfield_perturber_density(
-        metal_state
-    )
-    for members in series.values():
-        members.sort(key=lambda item: item[0])
-        lower = levels[members[0][1].lower_index]
-        lower_binding_ev = (
-            ion.ionization_energy_ev
-            - lower.energy_wavenumber / EV_TO_WAVENUMBER
-        )
-        if lower_binding_ev <= 0.0:
-            continue
-        series_limit = (
-            PLANCK * LIGHT_SPEED / (lower_binding_ev * EV_TO_ERG) * 1.0e8
-        )
-        centers = np.asarray([item[0] for item in members], dtype=np.float64)
-        boundaries = np.empty(centers.size + 1, dtype=np.float64)
-        boundaries[0] = min(series_limit, centers[0])
-        boundaries[1:-1] = 0.5 * (centers[:-1] + centers[1:])
-        boundaries[-1] = centers[-1] + 0.5 * (
-            centers[-1] - centers[-2]
-        ) if centers.size > 1 else centers[-1] + 1.0
-        lower_population = lower_population_cache.get(lower.index)
-        if lower_population is None:
-            lower_population = metal_lte_level_population(
-                ion, lower, metal_state, atmosphere.temperature,
-            )
-            lower_population_cache[lower.index] = lower_population
-        for member_index, (center, line, effective_n) in enumerate(members):
-            if effective_n < minimum_upper_effective_n:
-                continue
-            left = boundaries[member_index]
-            right = boundaries[member_index + 1]
-            use = (wavelength >= left) & (wavelength <= right)
-            if not np.any(use) or not left < center < right:
-                continue
-            profile = np.zeros(np.count_nonzero(use), dtype=np.float64)
-            selected_wavelength = wavelength[use]
-            blue = selected_wavelength <= center
-            profile[blue] = (
-                2.0 * (selected_wavelength[blue] - left)
-                / ((right - left) * (center - left))
-            )
-            profile[~blue] = (
-                2.0 * (right - selected_wavelength[~blue])
-                / ((right - left) * (right - center))
-            )
-            upper = levels[line.upper_index]
-            survival = metal_rydberg_transition_survival_probability(
-                ion,
-                lower,
-                upper,
-                charged_perturber_density,
-                atmosphere.temperature,
-                correlated_microfields=correlated_microfields,
-                continuum_cutoff_probability=continuum_cutoff_probability,
-            )
-            dissolved = 1.0 - survival
-            photon_exponent = (
-                PLANCK * LIGHT_SPEED
-                / (
-                    selected_wavelength[:, np.newaxis]
-                    * 1.0e-8
-                    * BOLTZMANN
-                    * atmosphere.temperature[np.newaxis, :]
-                )
-            )
-            stimulated = -np.expm1(-photon_exponent)
-            wavelength_cm = selected_wavelength * 1.0e-8
-            cross_section = (
-                integrated_cross_section
-                * line.absorption_oscillator_strength
-                * profile
-                * 1.0e8
-                * wavelength_cm**2
-                / LIGHT_SPEED
-            )
-            result[use] += (
-                cross_section[:, np.newaxis]
-                * lower_population[np.newaxis, :]
-                / atmosphere.mass_density[np.newaxis, :]
-                * dissolved[np.newaxis, :]
-                * stimulated
-            )
-    return result
 
 
 def hydrogenic_metal_level_mean_radius_cm(
@@ -8917,8 +7895,8 @@ UNIFIED_COMPLETE_LINE_MINIMUM_HELIUM_DENSITY = 1.0e20
 def _computed_table_coverage(table, wavelength) -> FloatArray:
     """Wavelengths a computed unified table describes completely (core included).
 
-    Figure-recovered bridges (clipped cores, limited conditions) are never
-    complete: they stay merged with the ordinary line by the envelope.
+    A table without ``complete_line`` is never complete: it stays merged with
+    the ordinary line by the envelope.
     """
     if not getattr(table, "complete_line", False):
         return np.zeros(np.size(wavelength), dtype=bool)
@@ -8975,39 +7953,6 @@ def metal_neutral_hard_sphere_occupation_probability(
         exponent += density * (radius + perturber_radius) ** 3
     rydberg = radius >= NEUTRAL_HARD_SPHERE_MINIMUM_LEVEL_RADIUS_CM
     return np.where(rydberg, np.exp(-np.minimum((4.0 * PI / 3.0) * exponent, 745.0)), 1.0)
-
-
-def bulk_metal_neutral_perturber_data(
-    atomic_database: AtomicDatabase,
-    metal_state: MetalLTEState,
-) -> tuple[dict[str, FloatArray], dict[str, float]]:
-    """Return ground-state neutral densities and hydrogenic radii for HM88."""
-
-    densities: dict[str, FloatArray] = {}
-    radii: dict[str, float] = {}
-    for element, populations in metal_state.ion_number_density.items():
-        if populations.shape[0] == 0:
-            continue
-        ion = atomic_database.ions.get((element, 0))
-        if ion is None:
-            continue
-        bound_levels = tuple(
-            level for level in ion.levels
-            if (
-                level.energy_wavenumber >= 0.0
-                and (
-                    ion.ionization_energy_ev is None
-                    or level.energy_wavenumber
-                    < ion.ionization_energy_ev * EV_TO_WAVENUMBER
-                )
-            )
-        )
-        if not bound_levels:
-            continue
-        ground = min(bound_levels, key=lambda level: level.energy_wavenumber)
-        densities[element] = np.asarray(populations[0], dtype=np.float64)
-        radii[element] = hydrogenic_metal_level_mean_radius_cm(ion, ground)
-    return densities, radii
 
 
 def metal_ionic_microfield_perturber_density(
@@ -9215,12 +8160,8 @@ def unsold_hydrogen_impact_rate_coefficient(
     upper Stout levels.  The result is an angular-frequency damping rate in
     cm3 s-1.  ``None`` is returned when the labels or bound-level energies do
     not support the hydrogenic estimate, allowing the caller to use its
-    explicit fallback.
-
-    This H-perturber branch matters in cool DAZ atmospheres.  Previously the
-    metal-line formal solution applied neutral-perturber broadening only to
-    helium atmospheres, leaving cool hydrogen-atmosphere metal lines at their
-    thermal or radiative widths.
+    explicit fallback.  The same coefficient sets the neutral-H (and, rescaled,
+    neutral-He) width of LTE metal lines without tabulated van der Waals data.
     """
 
     temperature = np.asarray(temperature_kelvin, dtype=np.float64)
@@ -9397,38 +8338,26 @@ def metal_line_mass_absorption_coefficient(
     metal_state: MetalLTEState,
     *,
     mg_he_red_wing_table: MgHeRedWingTable | None = None,
-    mg_ii_he_profile_table: MgIIHeProfileTable | None = None,
-    na_i_he_profile_table: "UnifiedIonicHeProfileGrid | None" = None,
+    mg_ii_he_profile_table: UnifiedIonicHeProfileGrid | None = None,
+    na_i_he_profile_table: UnifiedIonicHeProfileGrid | None = None,
     ca_i_he_profile_table: CaIHeProfileTable | None = None,
-    ca_ii_he_profile_table: CaIIHeProfileTable | None = None,
+    ca_ii_he_profile_table: UnifiedIonicHeProfileGrid | None = None,
     minimum_oscillator_strength: float = 1.0e-4,
     maximum_lines: int | None = 20_000,
     microturbulent_velocity_kms: float = 0.0,
-    helium_impact_rate_coefficient: float = 1.0e-9,
-    hydrogen_impact_rate_coefficient: float = 1.0e-9,
-    ca_ii_helium_impact_scale: float = 1.0,
     include_classical_electron_stark: bool = False,
-    classical_electron_stark_scale: float = 1.0,
-    classical_electron_stark_scale_by_ion: Mapping[tuple[str, int], float] | None = None,
     include_oxygen_i_series_stark: bool = True,
-    oxygen_i_series_stark_minimum_effective_n: float | None = None,
-    include_oxygen_i_quasistatic_microfields: bool = False,
-    oxygen_i_quasistatic_minimum_effective_n: float = 6.5,
     include_linear_stark_quasistatic: bool = False,
     mg_ii_kurucz_series_widths: bool = False,
     include_rydberg_dissolution: bool = False,
-    rydberg_dissolution_cutoff_probability: float | None = None,
     rydberg_dissolution_elements: Iterable[str] | None = None,
     rydberg_correlated_microfields: bool = True,
-    rydberg_neutral_perturbers: bool = False,
     excluded_elements: Iterable[str] = (),
     transition_keys: Iterable[tuple[str, int, int, int]] | None = None,
     supplement_background_absorption: ArrayLike | None = None,
     ion_departure_coefficient: Mapping[tuple[str, int], ArrayLike] | None = None,
     level_departure_coefficient: Mapping[tuple[str, int, int], ArrayLike] | None = None,
     profile_edge_optical_depth: float | None = None,
-    profile_edge_optical_depth_elements: Iterable[str] | None = None,
-    profile_edge_optical_depth_ions: Iterable[tuple[str, int]] | None = None,
     profile_support_maximum_rosseland_optical_depth: float = 2.0,
     profile_support_maximum_half_window_angstrom: float = 100.0,
     uv_resonance_support_angstrom: Mapping[tuple[str, int, int, int], float] | None = None,
@@ -9446,18 +8375,19 @@ def metal_line_mass_absorption_coefficient(
     optional classical electron-Stark
     fallback follows SYNSPEC when no measured width is available. Optional
     Q-MHD Rydberg dissolution multiplies transitions by the upper-to-lower
-    level survival ratio.  The optional neutral-perturber term multiplies the
-    charged survival by the parameter-free hydrogenic-radius excluded-volume
-    probability of Hummer & Mihalas (1988). Ca II H/K
+    level survival ratio.  When ``metal_state`` carries neutral perturbers
+    (occupation-probability partitions), the charged survival is multiplied by
+    the parameter-free hydrogenic-radius excluded-volume probability of
+    Hummer & Mihalas (1988). Ca II H/K
     and Mg II 4481 retain their more accurate tabulated widths. Ca II H/K use Hammond's
     laboratory He widths for the helium contribution. Mg I
     2852 A uses the Allard absolute red-wing cross section
-    wherever that table exceeds the ordinary profile. If supplied, the
-    summed Allard Mg II h/k table is enveloped with both ordinary resonance
-    profiles because the figure-recovered cores are clipped. If supplied, the complete
+    wherever that table exceeds the ordinary profile. If supplied, the complete
     factorized temperature-density Blouin et al. Ca I--He table replaces the
-    ordinary Ca I 4227-A resonance line. A supplied single-condition Ca II table is
-    likewise enveloped with the laboratory-width ordinary profiles.
+    ordinary Ca I 4227-A resonance line. Supplied computed Mg II h/k, Ca II H&K
+    and Na I D unified-profile grids (:class:`UnifiedIonicHeProfileGrid`) are
+    the complete line where n_He >= 1e20 and are enveloped with the ordinary
+    resonance profiles elsewhere.
     ``transition_keys`` optionally restricts the result to explicit
     ``(element, charge, lower_index, upper_index)`` transitions.  An explicit
     declaration is independent of the queried wavelength interval: profiles
@@ -9469,14 +8399,6 @@ def metal_line_mass_absorption_coefficient(
     profiles until the vertical line optical depth at the edge is below the
     requested value, considering layers above
     ``profile_support_maximum_rosseland_optical_depth``.
-    ``profile_edge_optical_depth_elements`` can restrict that diagnostic to
-    complete elements.  ``None`` preserves the all-element behavior and an
-    empty iterable disables adaptive support without selecting individual
-    observed transitions.
-    ``profile_edge_optical_depth_ions`` instead restricts the diagnostic to
-    complete ion stages.  It is mutually exclusive with the element filter;
-    this supports physically distinct neutral/ionized profile families
-    without selecting individual observed lines.
     ``include_linear_stark_quasistatic`` gives every genuine Rydberg line
     (see :func:`linear_stark_rydberg_level`) whose
     :func:`linear_stark_mixing_fraction` exceeds 1e-3 at some depth the
@@ -9532,12 +8454,6 @@ def metal_line_mass_absorption_coefficient(
         minimum_oscillator_strength <= 0.0
         or not np.isfinite(microturbulent_velocity_kms)
         or microturbulent_velocity_kms < 0.0
-        or helium_impact_rate_coefficient < 0.0
-        or hydrogen_impact_rate_coefficient < 0.0
-        or not np.isfinite(ca_ii_helium_impact_scale)
-        or ca_ii_helium_impact_scale < 0.0
-        or not np.isfinite(classical_electron_stark_scale)
-        or classical_electron_stark_scale < 0.0
     ):
         raise ValueError("line thresholds and broadening coefficients must be physical")
     if profile_edge_optical_depth is not None and (
@@ -9570,33 +8486,6 @@ def metal_line_mass_absorption_coefficient(
             dissolution_elements is None or ion.element in dissolution_elements
         )
 
-    profile_support_elements = (
-        None
-        if profile_edge_optical_depth_elements is None
-        else frozenset(
-            _canonical_element(element)
-            for element in profile_edge_optical_depth_elements
-        )
-    )
-    if (
-        profile_edge_optical_depth_elements is not None
-        and profile_edge_optical_depth_ions is not None
-    ):
-        raise ValueError(
-            "profile-edge element and ion filters are mutually exclusive"
-        )
-    profile_support_ions = (
-        None
-        if profile_edge_optical_depth_ions is None
-        else frozenset(
-            (_canonical_element(element), int(charge))
-            for element, charge in profile_edge_optical_depth_ions
-        )
-    )
-    if profile_support_ions is not None and any(
-        charge < 0 for _element, charge in profile_support_ions
-    ):
-        raise ValueError("profile-edge ion charges must be non-negative")
     if (
         np.isnan(profile_support_maximum_rosseland_optical_depth)
         or profile_support_maximum_rosseland_optical_depth <= 0.0
@@ -9604,19 +8493,6 @@ def metal_line_mass_absorption_coefficient(
         or profile_support_maximum_half_window_angstrom <= 0.0
     ):
         raise ValueError("profile-support limits must be positive")
-    if (
-        oxygen_i_series_stark_minimum_effective_n is not None
-        and (
-            not np.isfinite(oxygen_i_series_stark_minimum_effective_n)
-            or oxygen_i_series_stark_minimum_effective_n <= 0.0
-        )
-    ):
-        raise ValueError("the O I series Stark effective-n cutoff must be positive")
-    if classical_electron_stark_scale_by_ion is not None and any(
-        not np.isfinite(value) or value < 0.0
-        for value in classical_electron_stark_scale_by_ion.values()
-    ):
-        raise ValueError("ion-specific classical Stark scales must be finite and non-negative")
     if metal_state.electron_density.shape != atmosphere.temperature.shape:
         raise ValueError("metal_state and atmosphere depth grids do not match")
     excluded = {_canonical_element(element) for element in excluded_elements}
@@ -9745,12 +8621,7 @@ def metal_line_mass_absorption_coefficient(
     ionic_microfield_scale = np.maximum(
         ionic_microfield_charge_sum, 0.0
     ) ** (2.0 / 3.0)
-    if rydberg_neutral_perturbers:
-        (
-            rydberg_neutral_density,
-            rydberg_neutral_radius,
-        ) = bulk_metal_neutral_perturber_data(atomic_database, metal_state)
-    elif metal_state.neutral_perturber_number_density is not None:
+    if metal_state.neutral_perturber_number_density is not None:
         rydberg_neutral_density = metal_state.neutral_perturber_number_density
         rydberg_neutral_radius = metal_state.neutral_perturber_radius_cm
     else:
@@ -9884,35 +8755,19 @@ def metal_line_mass_absorption_coefficient(
                 correlated_microfields=rydberg_correlated_microfields,
                 neutral_perturber_number_density=rydberg_neutral_density,
                 neutral_perturber_radius_cm=rydberg_neutral_radius,
-                continuum_cutoff_probability=(
-                    rydberg_dissolution_cutoff_probability
-                ),
                 level_survival_cache=level_survival_cache,
             )
         else:
             line_survival = np.ones(atmosphere.n_depth, dtype=np.float64)
-        local_classical_stark_scale = (
-            classical_electron_stark_scale
-            if classical_electron_stark_scale_by_ion is None
-            else classical_electron_stark_scale_by_ion.get(
-                (ion.element, ion.charge), classical_electron_stark_scale
-            )
-        )
         classical_stark_rate = (
-            local_classical_stark_scale
-            * classical_electron_stark_rate_coefficient(
+            classical_electron_stark_rate_coefficient(
                 ion, line, atomic_database.ions.get((ion.element, ion.charge + 1))
             )
             if include_classical_electron_stark else 0.0
         )
         oxygen_series_stark_rate = (
             o_i_3p5p_nd5d_electron_stark_rate_coefficient(
-                ion,
-                line,
-                atmosphere.temperature,
-                minimum_effective_n=(
-                    oxygen_i_series_stark_minimum_effective_n
-                ),
+                ion, line, atmosphere.temperature
             )
             if include_classical_electron_stark and include_oxygen_i_series_stark
             else None
@@ -10064,8 +8919,8 @@ def metal_line_mass_absorption_coefficient(
             replacement_ordinary["HeUnified"] = np.zeros_like(result)
         if line.neutral_h_vdw_rate_coefficient_cm3_s is not None:
             # Kurucz gamma_w/nH and ABO FWHM/NH are tabulated at 10,000 K.
-            # ABO supplies a line-specific exponent; legacy Kurucz records
-            # retain the induced-dipole T^0.3 approximation. Rescale the
+            # ABO supplies a line-specific exponent; Kurucz records use the
+            # induced-dipole T^0.3 approximation. Rescale the
             # resulting H coefficient to the actual neutral perturber below.
             neutral_temperature_exponent = (
                 0.3
@@ -10174,8 +9029,6 @@ def metal_line_mass_absorption_coefficient(
             )
         elif is_ca_ii_resonance:
             collision_rate = (
-                ca_ii_helium_impact_scale
-                *
                 ca_ii_helium_impact_rate_coefficient(
                     center, atmosphere.temperature
                 ) * helium_density
@@ -10184,7 +9037,7 @@ def metal_line_mass_absorption_coefficient(
             collision_rate = helium_impact_rate * helium_density
         else:
             collision_rate = (
-                helium_impact_rate_coefficient * helium_density
+                _FALLBACK_HELIUM_IMPACT_RATE_COEFFICIENT_CM3_S * helium_density
                 * (atmosphere.temperature / 10_000.0) ** 0.3
             )
         helium_collision_rate = np.array(collision_rate, dtype=np.float64)
@@ -10192,7 +9045,7 @@ def metal_line_mass_absorption_coefficient(
             hydrogen_collision_rate = hydrogen_impact_rate * hydrogen_density
         else:
             hydrogen_collision_rate = (
-                hydrogen_impact_rate_coefficient * hydrogen_density
+                _FALLBACK_HYDROGEN_IMPACT_RATE_COEFFICIENT_CM3_S * hydrogen_density
                 * (atmosphere.temperature / 10_000.0) ** 0.3
             )
         collision_rate += hydrogen_collision_rate
@@ -10277,19 +9130,7 @@ def metal_line_mass_absorption_coefficient(
             lower_population * stimulated / atmosphere.mass_density
             * line_survival
         )
-        if profile_edge_optical_depth is not None and (
-            (
-                profile_support_ions is not None
-                and (ion.element, ion.charge) in profile_support_ions
-            )
-            or (
-                profile_support_ions is None
-                and (
-                    profile_support_elements is None
-                    or ion.element in profile_support_elements
-                )
-            )
-        ):
+        if profile_edge_optical_depth is not None:
             resonance_half_window = max(
                 resonance_half_window,
                 optically_thick_line_minimum_half_window_angstrom(
@@ -10319,15 +9160,6 @@ def metal_line_mass_absorption_coefficient(
                 )
                 if np.max(candidate) > 1.0e-3:
                     stark_mixing = candidate
-        quasistatic_series_rate = (
-            o_i_3p5p_nd5d_electron_stark_rate_coefficient(
-                ion,
-                line,
-                atmosphere.temperature,
-                minimum_effective_n=oxygen_i_quasistatic_minimum_effective_n,
-            )
-            if include_oxygen_i_quasistatic_microfields else None
-        )
         if stark_mixing is not None:
             # Both levels of an excited-parent series are measured from
             # that parent limit, consistently with the upper Rydberg level.
@@ -10340,10 +9172,10 @@ def metal_line_mass_absorption_coefficient(
         else:
             lower_parent_ev = upper_parent_ev = 0.0
         lower_binding_ev = upper_binding_ev = 0.0
-        # Binding energies are needed only by the quasi-static/Stark-mixing
-        # branch below; ions without a tabulated ionization energy never reach it.
+        # Binding energies are needed only by the Stark-mixing branch below;
+        # ions without a tabulated ionization energy never reach it.
         if (
-            (quasistatic_series_rate is not None or stark_mixing is not None)
+            stark_mixing is not None
             and lower_parent_ev is not None and upper_parent_ev is not None
         ):
             lower_binding_ev = (
@@ -10355,7 +9187,7 @@ def metal_line_mass_absorption_coefficient(
                 - upper_level.energy_wavenumber / EV_TO_WAVENUMBER
             )
         if (
-            (quasistatic_series_rate is not None or stark_mixing is not None)
+            stark_mixing is not None
             and lower_binding_ev > 0.0 and upper_binding_ev > 0.0
         ):
             core_charge = ion.charge + 1.0
@@ -10375,50 +9207,48 @@ def metal_line_mass_absorption_coefficient(
             static_half_window = (
                 30.0 * frequency_scale * center_cm**2 / LIGHT_SPEED * 1.0e8
             )
-            upper_manifold = lower_manifold = None
-            if quasistatic_series_rate is None:
-                upper_manifold = rydberg_stark_manifold(
-                    atomic_database, ion, upper_level
+            upper_manifold = rydberg_stark_manifold(
+                atomic_database, ion, upper_level
+            )
+            lower_manifold = rydberg_stark_manifold(
+                atomic_database, ion, lower_level
+            )
+            microfield_correlation = (
+                np.clip(
+                    0.09 * np.maximum(ionic_microfield_charge_sum, 0.0) ** (1.0 / 6.0)
+                    / np.sqrt(atmosphere.temperature),
+                    0.0,
+                    0.8,
                 )
-                lower_manifold = rydberg_stark_manifold(
-                    atomic_database, ion, lower_level
+                if rydberg_correlated_microfields
+                else np.zeros(atmosphere.n_depth)
+            )
+            upper_critical_beta = hydrogenic_critical_microfield_beta(
+                np.maximum(ionic_microfield_charge_sum, np.finfo(np.float64).tiny),
+                max(1.0, float(upper_effective_n)),
+                core_charge,
+            )
+            if upper_manifold is not None:
+                # No bound-state component lies beyond the largest shift at
+                # the critical field; 30 impact widths cover the Voigt
+                # wings of the outermost components.
+                critical_coupling = np.log(np.maximum(
+                    upper_critical_beta * ionic_microfield_scale
+                    * _STARK_COUPLING_PER_MICROFIELD_SCALE,
+                    _STARK_MANIFOLD_FIELD_HZ[0],
+                ))
+                log_field = np.log(_STARK_MANIFOLD_FIELD_HZ)
+                maximum_shift = np.interp(
+                    critical_coupling, log_field, upper_manifold.maximum_shift_hz
                 )
-                microfield_correlation = (
-                    np.clip(
-                        0.09 * np.maximum(ionic_microfield_charge_sum, 0.0) ** (1.0 / 6.0)
-                        / np.sqrt(atmosphere.temperature),
-                        0.0,
-                        0.8,
+                if lower_manifold is not None:
+                    maximum_shift = maximum_shift + np.interp(
+                        critical_coupling, log_field, lower_manifold.maximum_shift_hz
                     )
-                    if rydberg_correlated_microfields
-                    else np.zeros(atmosphere.n_depth)
+                static_half_window = (
+                    1.02 * maximum_shift * center_cm**2 / LIGHT_SPEED * 1.0e8
+                    + 30.0 * np.maximum(gaussian_sigma, lorentz_hwhm)
                 )
-                upper_critical_beta = hydrogenic_critical_microfield_beta(
-                    np.maximum(ionic_microfield_charge_sum, np.finfo(np.float64).tiny),
-                    max(1.0, float(upper_effective_n)),
-                    core_charge,
-                )
-                if upper_manifold is not None:
-                    # No bound-state component lies beyond the largest shift at
-                    # the critical field; 30 impact widths cover the Voigt
-                    # wings of the outermost components.
-                    critical_coupling = np.log(np.maximum(
-                        upper_critical_beta * ionic_microfield_scale
-                        * _STARK_COUPLING_PER_MICROFIELD_SCALE,
-                        _STARK_MANIFOLD_FIELD_HZ[0],
-                    ))
-                    log_field = np.log(_STARK_MANIFOLD_FIELD_HZ)
-                    maximum_shift = np.interp(
-                        critical_coupling, log_field, upper_manifold.maximum_shift_hz
-                    )
-                    if lower_manifold is not None:
-                        maximum_shift = maximum_shift + np.interp(
-                            critical_coupling, log_field, lower_manifold.maximum_shift_hz
-                        )
-                    static_half_window = (
-                        1.02 * maximum_shift * center_cm**2 / LIGHT_SPEED * 1.0e8
-                        + 30.0 * np.maximum(gaussian_sigma, lorentz_hwhm)
-                    )
             for depth in range(atmosphere.n_depth):
                 local_scale = float(frequency_scale[depth])
                 sigma = float(gaussian_sigma[depth])
@@ -10659,12 +9489,9 @@ def metal_line_mass_absorption_coefficient(
                 * stimulated
                 / atmosphere.mass_density[np.newaxis, :]
             )
-            # The public bridge is recovered from a plotted curve.  Its
-            # strongest core points are clipped by the figure axes, and a
-            # single-condition profile scaled to a much lower density can
-            # also fall below the ordinary impact core; a computed table's
-            # bin-averaged core is likewise lower than the Doppler-broadened
-            # Voigt core.  Preserve the larger opacity everywhere.
+            # Outside its complete-line domain the table's bin-averaged core
+            # lies below the Doppler-broadened Voigt core: keep the larger
+            # opacity there.
             complete = (
                 unified_complete_line[np.newaxis, :]
                 & _computed_table_coverage(mg_ii_he_profile_table, wavelength)[:, np.newaxis]
@@ -10758,8 +9585,8 @@ def metal_line_mass_absorption_coefficient(
                 * stimulated
                 / atmosphere.mass_density[np.newaxis, :]
             )
-            # As for Mg II: the envelope keeps the Doppler/Voigt core where a
-            # tabulated (clipped or bin-averaged) unified core lies below it.
+            # As for Mg II: the envelope keeps the Doppler/Voigt core where the
+            # tabulated (bin-averaged) unified core lies below it.
             complete = (
                 unified_complete_line[np.newaxis, :]
                 & _computed_table_coverage(ca_ii_he_profile_table, wavelength)[:, np.newaxis]

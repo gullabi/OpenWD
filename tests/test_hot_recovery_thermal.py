@@ -1,4 +1,4 @@
-"""Synthetic checks for the isolated bracketed thermal experiment."""
+"""Synthetic checks of the bracketed thermal-root recovery proposals."""
 from types import SimpleNamespace
 
 import numpy as np
@@ -8,7 +8,7 @@ import wd_spectra._hot_recovery as module
 from wd_spectra.nonlinear import NonlinearEvaluation, NonlinearProposal, RecoverableEvaluationError
 
 
-def experiment(monkeypatch, *, radiation_root_shift=0., thermal_coupling=0., correction_type=None):
+def _recovery_case(monkeypatch, *, radiation_root_shift=0., thermal_coupling=0., correction_type=None):
     origin = np.log(25000.)
     anchor = np.r_[np.full(3, origin), np.zeros(3)]
     def heat(q):
@@ -47,7 +47,7 @@ def experiment(monkeypatch, *, radiation_root_shift=0., thermal_coupling=0., cor
 
 
 def test_bracket_escapes_nonzero_turning_point_with_full_merit_reduction(monkeypatch):
-    correction, x, evaluate = experiment(monkeypatch)
+    correction, x, evaluate = _recovery_case(monkeypatch)
     original = x.copy()
     before = evaluate(x, False)
     proposal = correction.correction(x, before)
@@ -62,7 +62,7 @@ def test_bracket_escapes_nonzero_turning_point_with_full_merit_reduction(monkeyp
 
 
 def test_bracket_backtracking_rebuilds_dependent_populations(monkeypatch):
-    correction, x, evaluate = experiment(monkeypatch)
+    correction, x, evaluate = _recovery_case(monkeypatch)
     proposal = correction.correction(x, evaluate(x, False))
     trial = proposal.trial_state(.5)
     np.testing.assert_allclose(trial[1]-x[1], -.11, atol=1e-7)
@@ -70,7 +70,7 @@ def test_bracket_backtracking_rebuilds_dependent_populations(monkeypatch):
 
 
 def test_full_transfer_refines_the_frozen_radiation_root(monkeypatch):
-    correction, x, evaluate = experiment(monkeypatch, radiation_root_shift=.06)
+    correction, x, evaluate = _recovery_case(monkeypatch, radiation_root_shift=.06)
     proposal = correction.correction(x, evaluate(x, False))
     trial = proposal.trial_state(1.)
     np.testing.assert_allclose(trial[1]-x[1], -.16, atol=1e-6)
@@ -79,7 +79,7 @@ def test_full_transfer_refines_the_frozen_radiation_root(monkeypatch):
 
 @pytest.mark.parametrize('attribute,value', [('fixed_temperature', True), ('nlte_fraction', .8)])
 def test_nonthermal_or_intermediate_stage_does_not_scan(monkeypatch, attribute, value):
-    correction, x, evaluate = experiment(monkeypatch)
+    correction, x, evaluate = _recovery_case(monkeypatch)
     monkeypatch.setattr(module.ProjectedThermalPopulationCorrection, 'correction', lambda *a: None)
     setattr(correction.equations, attribute, value)
     assert correction.correction(x, evaluate(x, False)) is None
@@ -99,7 +99,7 @@ def test_unexpected_physics_error_is_not_hidden():
 
 
 def test_singular_population_restoration_is_recoverable(monkeypatch):
-    correction, x, evaluate = experiment(monkeypatch)
+    correction, x, evaluate = _recovery_case(monkeypatch)
     def singular(*args, **kwargs):
         raise module.LinAlgWarning('singular population block')
     monkeypatch.setattr(module, 'lu_factor', singular)
@@ -109,11 +109,11 @@ def test_singular_population_restoration_is_recoverable(monkeypatch):
 
 def test_neighbor_compensation_makes_the_full_root_reduce_coupled_merit(monkeypatch):
     from wd_spectra._hot_recovery import CoupledBracketedThermalPopulationCorrection
-    bare, x, evaluate = experiment(monkeypatch, thermal_coupling=.02)
+    bare, x, evaluate = _recovery_case(monkeypatch, thermal_coupling=.02)
     before = evaluate(x, False)
     isolated = bare.correction(x, before).trial_state(1.)
     assert np.linalg.norm(evaluate(isolated, False).residual) > np.linalg.norm(before.residual)
-    corrected, x, evaluate = experiment(monkeypatch, thermal_coupling=.02,
+    corrected, x, evaluate = _recovery_case(monkeypatch, thermal_coupling=.02,
         correction_type=CoupledBracketedThermalPopulationCorrection)
     original = x.copy()
     trial = corrected.correction(x, evaluate(x, False)).trial_state(1.)
@@ -127,7 +127,7 @@ def test_neighbor_compensation_makes_the_full_root_reduce_coupled_merit(monkeypa
 
 def test_inadmissible_neighbor_correction_keeps_the_original_proposal(monkeypatch):
     from wd_spectra._hot_recovery import CoupledBracketedThermalPopulationCorrection
-    correction, x, evaluate = experiment(monkeypatch, thermal_coupling=.02,
+    correction, x, evaluate = _recovery_case(monkeypatch, thermal_coupling=.02,
         correction_type=CoupledBracketedThermalPopulationCorrection)
     def guarded(state, jacobian):
         if state[0]-x[0] > .001:

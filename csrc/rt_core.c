@@ -3,9 +3,7 @@
 #include <math.h>
 #include "humlicek_w4.h"
 
-PyObject *openwd_pseudo_voigt_profile(PyObject *, PyObject *);
 PyObject *openwd_stark_manifold_bins(PyObject *, PyObject *);
-PyObject *openwd_stark_profile_finish(PyObject *, PyObject *);
 PyObject *openwd_frequency_voigt_profile(PyObject *, PyObject *);
 PyObject *openwd_stark_frequency_profile_finish(PyObject *, PyObject *);
 
@@ -708,9 +706,7 @@ transpose_wave_depth(double *wave_depth, double *depth_wave,
     }
 }
 
-/* Pseudo-Voigt (Thompson et al. 1987) profile shared by the line-mean
- * kernels; the expressions match metal_line_mean_intensity bit for bit
- * (pow(x, 2.0) == x*x exactly, and exp() below -746 is exactly +0). */
+/* Pseudo-Voigt (Thompson et al. 1987) profile of the line-mean kernel. */
 struct PseudoVoigt {
     double center, width, mixing, lorentz_peak, gaussian_peak;
 };
@@ -1448,202 +1444,15 @@ linear_interpolate(
     }
 }
 
-/* Profile-weighted radiation fields used to construct bound-bound rates. */
-static PyObject *
-metal_line_mean_intensity(PyObject *self, PyObject *args)
-{
-    PyObject *objects[8] = {NULL};
-    Py_buffer views[8] = {{0}};
-    Py_ssize_t n_wave, n_depth, n_line, line, depth;
-    int include_lambda_diagonal;
-    int index;
-    const double pi = 3.1415926535897932384626433832795;
-    const double log_two = 0.69314718055994530941723212145818;
-
-    (void)self;
-    if (!PyArg_ParseTuple(
-            args,
-            "OOOOOOOOp:metal_line_mean_intensity",
-            &objects[0], &objects[1], &objects[2], &objects[3],
-            &objects[4], &objects[5], &objects[6], &objects[7],
-            &include_lambda_diagonal)) {
-        return NULL;
-    }
-    for (index = 0; index < 8; ++index) {
-        const int flags = PyBUF_FORMAT | PyBUF_ND | PyBUF_STRIDES |
-                          (index >= 6 ? PyBUF_WRITABLE : 0);
-        if (PyObject_GetBuffer(objects[index], &views[index], flags) < 0) {
-            goto cleanup_line_mean;
-        }
-        if (!is_double_buffer(&views[index])) {
-            PyErr_SetString(PyExc_TypeError,
-                            "all line-mean arrays must have native float64 dtype");
-            goto cleanup_line_mean;
-        }
-        if (!PyBuffer_IsContiguous(&views[index], 'C')) {
-            PyErr_SetString(PyExc_ValueError,
-                            "all line-mean arrays must be C-contiguous");
-            goto cleanup_line_mean;
-        }
-    }
-    if (views[0].ndim != 1 || views[1].ndim != 2 || views[2].ndim != 2 ||
-        views[3].ndim != 1 || views[4].ndim != 2 || views[5].ndim != 2 ||
-        views[6].ndim != 2 || views[7].ndim != 2) {
-        PyErr_SetString(PyExc_ValueError, "line-mean arrays have invalid ranks");
-        goto cleanup_line_mean;
-    }
-    n_wave = views[0].shape[0];
-    n_depth = views[1].shape[1];
-    n_line = views[3].shape[0];
-    if (n_wave < 1 || n_depth < 1 ||
-        views[1].shape[0] != n_wave ||
-        views[2].shape[0] != n_wave || views[2].shape[1] != n_depth ||
-        views[4].shape[0] != n_line || views[4].shape[1] != n_depth ||
-        views[5].shape[0] != n_line || views[5].shape[1] != n_depth ||
-        views[6].shape[0] != n_line || views[6].shape[1] != n_depth ||
-        views[7].shape[0] != n_line || views[7].shape[1] != n_depth) {
-        PyErr_SetString(PyExc_ValueError, "line-mean array shapes are inconsistent");
-        goto cleanup_line_mean;
-    }
-
-    {
-        const double *wavelength = (const double *)views[0].buf;
-        const double *center = (const double *)views[3].buf;
-        for (index = 0; index < n_wave; ++index) {
-            if (!isfinite(wavelength[index]) || wavelength[index] <= 0.0 ||
-                (index > 0 && wavelength[index] <= wavelength[index - 1])) {
-                PyErr_SetString(
-                    PyExc_ValueError,
-                    "line-mean wavelength grid must be finite, positive, and strictly increasing"
-                );
-                goto cleanup_line_mean;
-            }
-        }
-        for (line = 0; line < n_line; ++line) {
-            if (!isfinite(center[line]) || center[line] <= 0.0) {
-                PyErr_SetString(
-                    PyExc_ValueError,
-                    "line centers must be finite and positive"
-                );
-                goto cleanup_line_mean;
-            }
-        }
-    }
-
-    {
-        const double *wavelength = (const double *)views[0].buf;
-        const double *intensity = (const double *)views[1].buf;
-        const double *lambda_diagonal = (const double *)views[2].buf;
-        const double *center = (const double *)views[3].buf;
-        const double *gaussian_sigma = (const double *)views[4].buf;
-        const double *lorentz_hwhm = (const double *)views[5].buf;
-        double *mean_intensity = (double *)views[6].buf;
-        double *mean_lambda = (double *)views[7].buf;
-
-        Py_BEGIN_ALLOW_THREADS
-        for (line = 0; line < n_line; ++line) {
-            for (depth = 0; depth < n_depth; ++depth) {
-                const Py_ssize_t line_depth = line * n_depth + depth;
-                const double sigma = gaussian_sigma[line_depth];
-                const double gamma = lorentz_hwhm[line_depth];
-                const double half_width = fmin(
-                    fmax(7.0 * sigma, 100.0 * gamma),
-                    LINE_WINDOW_MAX_FRACTION * center[line]);
-                const Py_ssize_t start = lower_bound_double(
-                    wavelength, n_wave, center[line] - half_width);
-                const Py_ssize_t stop = upper_bound_double(
-                    wavelength, n_wave, center[line] + half_width);
-                if (stop - start >= 3) {
-                    const double gaussian_fwhm =
-                        2.0 * sqrt(2.0 * log_two) * fmax(sigma, 1.0e-12);
-                    const double lorentz_fwhm = 2.0 * fmax(gamma, 0.0);
-                    const double width = pow(
-                        pow(gaussian_fwhm, 5.0) +
-                        2.69269 * pow(gaussian_fwhm, 4.0) * lorentz_fwhm +
-                        2.42843 * pow(gaussian_fwhm, 3.0) *
-                            lorentz_fwhm * lorentz_fwhm +
-                        4.47163 * gaussian_fwhm * gaussian_fwhm *
-                            pow(lorentz_fwhm, 3.0) +
-                        0.07842 * gaussian_fwhm * pow(lorentz_fwhm, 4.0) +
-                        pow(lorentz_fwhm, 5.0),
-                        0.2);
-                    double ratio = lorentz_fwhm / width;
-                    double mixing = 1.36603 * ratio - 0.47719 * ratio * ratio +
-                                    0.11116 * ratio * ratio * ratio;
-                    Py_ssize_t wave;
-                    double previous_profile, normalization = 0.0;
-                    double intensity_integral = 0.0;
-                    double lambda_integral = 0.0;
-                    if (mixing < 0.0) {
-                        mixing = 0.0;
-                    } else if (mixing > 1.0) {
-                        mixing = 1.0;
-                    }
-#define PROFILE_AT(WAVE_INDEX) ( \
-    mixing * (2.0 / (pi * width) / \
-        (1.0 + 4.0 * pow((wavelength[(WAVE_INDEX)] - center[line]) / width, 2.0))) + \
-    (1.0 - mixing) * (2.0 * sqrt(log_two) / (sqrt(pi) * width) * \
-        exp(-4.0 * log_two * pow((wavelength[(WAVE_INDEX)] - center[line]) / width, 2.0))) )
-                    previous_profile = PROFILE_AT(start);
-                    for (wave = start + 1; wave < stop; ++wave) {
-                        const double profile = PROFILE_AT(wave);
-                        const double spacing = wavelength[wave] - wavelength[wave - 1];
-                        const Py_ssize_t current = wave * n_depth + depth;
-                        const Py_ssize_t previous = (wave - 1) * n_depth + depth;
-                        normalization += 0.5 * spacing *
-                            (previous_profile + profile);
-                        intensity_integral += 0.5 * spacing *
-                            (intensity[previous] * previous_profile +
-                             intensity[current] * profile);
-                        if (include_lambda_diagonal) {
-                            lambda_integral += 0.5 * spacing *
-                                (lambda_diagonal[previous] * previous_profile +
-                                 lambda_diagonal[current] * profile);
-                        }
-                        previous_profile = profile;
-                    }
-#undef PROFILE_AT
-                    mean_intensity[line_depth] =
-                        intensity_integral / normalization;
-                    mean_lambda[line_depth] = include_lambda_diagonal ?
-                        lambda_integral / normalization : 0.0;
-                } else {
-                    mean_intensity[line_depth] = linear_interpolate(
-                        wavelength, intensity, n_wave, n_depth, depth,
-                        center[line]);
-                    mean_lambda[line_depth] = include_lambda_diagonal ?
-                        linear_interpolate(
-                            wavelength, lambda_diagonal, n_wave, n_depth,
-                            depth, center[line]) : 0.0;
-                }
-            }
-        }
-        Py_END_ALLOW_THREADS
-    }
-
-    for (index = 0; index < 8; ++index) {
-        PyBuffer_Release(&views[index]);
-    }
-    Py_RETURN_NONE;
-
-cleanup_line_mean:
-    for (index = 0; index < 8; ++index) {
-        if (views[index].obj != NULL) {
-            PyBuffer_Release(&views[index]);
-        }
-    }
-    return NULL;
-}
-
 /* Several profile-weighted fields in one pass over each line profile.
  *
  * metal_line_profile_means(wavelength, fields, center, sigma, gamma, means
  *                          [, block_tolerance])
  * with fields a tuple of (wavelength, depth) arrays and means a tuple of the
  * same length of (line, depth) outputs.  With block_tolerance == 0 (the
- * default) every mean equals metal_line_mean_intensity bit for bit; the
- * profile is merely evaluated once for all fields, on contiguous copies of
- * each depth's field columns.
+ * default) each mean is the direct trapezoid sum over the line window;
+ * the profile is evaluated once for all fields, on contiguous copies of each
+ * depth's field columns.
  *
  * With block_tolerance > 0 the trapezoid sum over the window is evaluated
  * hierarchically.  Aligned blocks of 16, 256 and 4096 grid intervals carry
@@ -3157,12 +2966,8 @@ cleanup:
 }
 
 static PyMethodDef module_methods[] = {
-    {"pseudo_voigt_profile", openwd_pseudo_voigt_profile, METH_VARARGS,
-     PyDoc_STR("pseudo_voigt_profile(wavelength, center, sigma, gamma, output) -> None")},
     {"stark_manifold_bins", openwd_stark_manifold_bins, METH_VARARGS,
      PyDoc_STR("Deposit the existing Stark field-segment pattern on fine and coarse grids.")},
-    {"stark_profile_finish", openwd_stark_profile_finish, METH_VARARGS,
-     PyDoc_STR("Interpolate uniform Stark grids and add the impact profile.")},
     {"frequency_voigt_profile", openwd_frequency_voigt_profile, METH_VARARGS,
      PyDoc_STR("frequency_voigt_profile(wavelength, center, sigma, gamma, output) -> None")},
     {"stark_frequency_profile_finish", openwd_stark_frequency_profile_finish, METH_VARARGS,
@@ -3195,10 +3000,6 @@ static PyMethodDef module_methods[] = {
      metal_line_profile_means,
      METH_VARARGS,
      PyDoc_STR("metal_line_profile_means(wavelength, fields, center, sigma, gamma, means[, block_tolerance]) -> None")},
-    {"metal_line_mean_intensity",
-     metal_line_mean_intensity,
-     METH_VARARGS,
-     PyDoc_STR("metal_line_mean_intensity(wavelength, intensity, lambda_diagonal, center, sigma, gamma, mean_j, mean_lambda, include_lambda) -> None")},
     {"photoionization_rates",
      photoionization_rates,
      METH_VARARGS,
@@ -3231,11 +3032,6 @@ PyInit__rt(void)
 {
     PyObject *module = PyModule_Create(&module_definition);
     if (module == NULL) {
-        return NULL;
-    }
-    /* Capability flag: accumulate_metal_line_profiles accepts depth_major. */
-    if (PyModule_AddIntConstant(module, "METAL_PROFILE_DEPTH_MAJOR", 1) < 0) {
-        Py_DECREF(module);
         return NULL;
     }
     return module;

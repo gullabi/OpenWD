@@ -1,9 +1,10 @@
-"""Optional Storey--Hummer/Berrington--Kingston He I collision fits.
+"""Storey--Hummer/Berrington--Kingston He I collision fits from TLUSTY.
 
-TLUSTY distributes a 929-coefficient fit in its official Fortran source, but
-that archive does not include an explicit redistribution license.  This
-module therefore contains no copied coefficient table.  It reads a local,
-user-obtained TLUSTY source file and evaluates the published fit in place.
+TLUSTY distributes a 929-coefficient fit of the He I electron-collision rates
+in its Fortran source.  This module contains no copied coefficient table: it
+reads the coefficients from a TLUSTY source file (OpenWD bundles
+``tlusty200.f`` in its runtime data; see THIRD_PARTY_NOTICES.md) and evaluates
+the published fit in place.
 """
 
 from __future__ import annotations

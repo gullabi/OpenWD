@@ -162,8 +162,6 @@ class MolecularHHePhysics:
 
     h2_he_table: H2HeCIATable
     h2_h2_table: object
-    include_cia: bool = True
-    include_neutral_lyman_wing: bool = True
 
     def lte(self, *args, **kwargs):
         from ._mixed_molecules import molecular_hydrogen_helium_lte
@@ -186,13 +184,12 @@ class MolecularHHePhysics:
             atmosphere,
             wavelength,
             include_molecular_absorption=True,
-            h2_h2_cia_table=self.h2_h2_table if self.include_cia else None,
+            h2_h2_cia_table=self.h2_h2_table,
             **kwargs
         )
-        if self.include_cia:
-            result += h2_he_cia_mass_absorption_coefficient(
-                atmosphere, wavelength, self.h2_he_table
-            )
+        result += h2_he_cia_mass_absorption_coefficient(
+            atmosphere, wavelength, self.h2_he_table
+        )
         if include_neutral_lyman_wing:
             result += self.neutral_lyman_wing_opacity(
                 atmosphere, wavelength, unified_allard_table=unified_allard_table
@@ -202,13 +199,11 @@ class MolecularHHePhysics:
     def neutral_lyman_wing_opacity(
         self, atmosphere, wavelength, *, unified_allard_table=None
     ):
-        """Return the H-H/H-H2 Lyman-alpha far wing, or zero when disabled."""
+        """Return the H-H/H-H2 Lyman-alpha far wing."""
         from .opacity import (
             lyman_alpha_neutral_hydrogen_wing_mass_absorption_coefficient,
         )
 
-        if not self.include_neutral_lyman_wing:
-            return np.zeros((np.size(wavelength), atmosphere.n_depth))
         return lyman_alpha_neutral_hydrogen_wing_mass_absorption_coefficient(
             atmosphere,
             wavelength,

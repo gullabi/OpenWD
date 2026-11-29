@@ -1,7 +1,8 @@
 import numpy as np
 from scipy.special import expn
 
-from wd_spectra._dq.dq_refractive_finite_volume import geometry, solve
+from wd_spectra._dq.refractive_rays import face_geometry as geometry
+from wd_spectra._dq.refractive_transfer import solve
 
 
 def test_transparent_slab_has_one_blackbody_flux_not_two():
@@ -16,7 +17,7 @@ def test_transparent_slab_has_one_blackbody_flux_not_two():
 
 
 def test_exact_finite_lte_turning_buffer():
-    from wd_spectra._dq.dq_refractive_ray_bundles import bundles
+    from wd_spectra._dq.refractive_rays import bundles
     mass=np.array([.001,.1,1.,2.])
     n=np.array([1.,1.5,1.5,1.01]);k=np.ones(4)
     zero=np.zeros(4);t=np.array([.5]);w=np.array([1.]);checked=0
@@ -26,7 +27,7 @@ def test_exact_finite_lte_turning_buffer():
     for lo,hi in zip(levels[:-1],levels[1:]):
         q=hi-(hi-lo)*.25
         if n[-1]**2<q<n2[-1]:
-            from wd_spectra._dq.dq_refractive_ray_bundles import segment_depth_value
+            from wd_spectra._dq.refractive_rays import segment_depth_value
             buffer=segment_depth_value(.5,k[-1],n2[-1],n[-1]**2,q)
             # Locate the matching bundle by its invariant-ray weight.
             for first,last,depth,g,dd,dg,weight,dweight in all_bundles:
@@ -79,8 +80,8 @@ def test_isothermal_nonrefractive_slab_refinement():
 
 
 def test_trapped_ray_families_and_bottom_response():
-    from wd_spectra._dq.dq_refractive_ray_bundles import bundles
-    from wd_spectra._dq.dq_refractive_finite_volume import ray_solve
+    from wd_spectra._dq.refractive_rays import bundles
+    from wd_spectra._dq.refractive_transfer import ray_solve
     mass=np.geomspace(1e-5,25.,48)
     n=1+.25*np.exp(-np.log(mass/.02)**2)+.3*np.exp(-np.log(mass/2.)**2)
     t,w=np.polynomial.legendre.leggauss(8);zero=np.zeros(len(mass));closed=0
@@ -104,7 +105,7 @@ def test_trapped_ray_families_and_bottom_response():
 
 
 def test_independent_prescribed_source_sweep_matches_coupled_solution():
-    from wd_spectra._dq.dq_refractive_finite_volume import formal_field
+    from wd_spectra._dq.refractive_transfer import formal_field
     mass=np.geomspace(1e-6,20,40)
     n=1+.2*np.exp(-np.log(mass/2.)**2)
     a=np.array([.1+mass*.01,.2+mass*.03]);s=.9*a;b=1+.3*mass

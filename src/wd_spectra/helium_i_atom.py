@@ -1,12 +1,12 @@
 """He I model atoms for the coupled He I + He II + He III statistical equilibrium.
 
-The coupled solver historically hard-wired TLUSTY's public 14-term atom
-(``he1_14lev.dat``: individual n <= 2 terms, singlet/triplet n = 3-5
-superlevels, spin-combined n = 6-8).  :class:`HeliumIAtom` carries the term
-data so that the same solver can use TLUSTY's 24-term atom (``he1.dat``,
-OSTAR2002/BSTAR2006: every LS term through n = 4, then the same n >= 5
-superlevels).  The 14-term instance is built in :mod:`helium_nlte` from its
-existing constants and remains the default everywhere.
+The default atom is TLUSTY's public 14-term atom (``he1_14lev.dat``:
+individual n <= 2 terms, singlet/triplet n = 3-5 superlevels, spin-combined
+n = 6-8).  :class:`HeliumIAtom` carries the term data so that the same solver
+can also use TLUSTY's 24-term atom (``he1.dat``, OSTAR2002/BSTAR2006: every LS
+term through n = 4, then the same n >= 5 superlevels), which the sdB model
+offers as ``helium_i_atom="24"``.  The 14-term instance is built in
+:mod:`helium_nlte` from its constants and is the default everywhere.
 
 The 24-term data are read at run time from the TLUSTY atom file, as the
 collision fits are read from the TLUSTY source.  Its first 19 terms are, in
