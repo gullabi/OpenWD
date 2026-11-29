@@ -22,11 +22,9 @@ from wd_spectra import DAOConfig
 from wd_spectra.atmosphere import gray_hydrogen_helium_atmosphere
 from wd_spectra.helium_collisions import read_tlusty_helium_collision_data
 from wd_spectra.helium_i_atom import read_tlusty_helium_i_atom
-from wd_spectra.hot_nlte import population_arrays, with_departures
+from wd_spectra.hot_nlte import population_arrays, population_grid_and_fields, with_departures
 from wd_spectra.models.common import ModelData
 from wd_spectra.models.hot import _model_from_config
-
-from test_hot_mali import _population_grid_and_fields
 
 
 def main():
@@ -63,7 +61,7 @@ def main():
     for path in args.states:
         with np.load(path) as stored:
             state = with_departures(lte, stored['population'] / stored['lte_population'])
-        _, wave, _, mean, fields = _population_grid_and_fields(model, atmosphere, state)
+        _, wave, _, mean, fields = population_grid_and_fields(model, atmosphere, state)
         update = model._rate_state(atmosphere, wave, mean, *fields)
         current, reference = population_arrays(state)
         following, _ = population_arrays(update)

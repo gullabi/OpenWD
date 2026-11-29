@@ -15,7 +15,7 @@ from wd_spectra.models.common import ModelData
 from wd_spectra.models.hot import _model_from_config
 from wd_spectra.nlte_core import NLTETransferCoefficients
 from resynthesize_hot_trace import load_frozen_host, identity
-from explore_hot_trace import load_guesses
+from g191b2b_sensitivity_runs import load_guesses
 from hot_trace_collisions import carbon_collisions
 from hot_trace_composition import ABUNDANCES, ALTERNATIVES, LIGHT_COUNTS, load_composition_data
 from compare_hot_daz_benchmark import compare
@@ -85,8 +85,8 @@ def main():
         from wd_spectra.hot_trace_metals import FLUX_TOLERANCE
         args.tolerance=FLUX_TOLERANCE if args.convergence_criterion=='flux' else 1e-4
     tolerance=args.tolerance
-    source_files=('explore_hot_composition.py','hot_trace_composition.py','hot_trace_collisions.py',
-                  'explore_hot_trace.py','hot_trace_oxygen_collisions.py')
+    source_files=('g191b2b_composition_screen.py','hot_trace_composition.py','hot_trace_collisions.py',
+                  'g191b2b_sensitivity_runs.py','hot_trace_oxygen_collisions.py')
     if args.energy_audit:source_files+=('hot_trace_energy_balance.py',)
     if args.chianti_recombination is not None:source_files+=('hot_trace_recombination.py',)
     if args.elementwise_acceleration or args.ionwise_acceleration:source_files+=('hot_trace_acceleration.py',)
@@ -205,7 +205,7 @@ def main():
     for name,content in source_snapshot.items():(args.output/'source-snapshots'/name).write_bytes(content)
     (args.output/'atomic-audit.json').write_text(json.dumps(audit,indent=2)+'\n')
     (args.output/'collision-audit.json').write_text(json.dumps(collision_audit,indent=2)+'\n')
-    common=dict(experimental=True,exploratory=True,smoke_only=False,case='composition-'+args.mode,
+    common=dict(exploratory=True,smoke_only=False,case='composition-'+args.mode,
         host_parameters=seedmeta['host_parameters'],abundances={**abundances,**extras},
         nlte_elements=list(abundances),lte_background_elements=list(extras),levels_per_charge=counts,
         lte_reservoir_opacity_elements=list(closed),

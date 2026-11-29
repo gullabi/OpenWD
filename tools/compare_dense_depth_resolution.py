@@ -1,5 +1,11 @@
-"""Compare independently solved depth grids, including spectral redistribution.
+"""Compare two dense-helium DB worker runs on different depth grids.
 
+usage: python tools/compare_dense_depth_resolution.py --coarse-run DIR/TEFF
+       --coarse-spectrum FILE --fine-run DIR/TEFF --fine-spectrum FILE --output OUT.json
+
+The runs are worker output directories (``metadata.json``) of the same Teff,
+physics and transfer quadratures, and the spectra are files on identical
+wavelength nodes (for example the audit's ``mass-coupled-feautrier-16.txt``).
 Equal bolometric integrals do not establish depth-grid convergence. Report
 both the integrated absolute spectral difference and a log-wavelength
 weighted maximum, without fitting a normalization or discarding shape error.
@@ -16,14 +22,10 @@ from wd_spectra.constants import STEFAN_BOLTZMANN
 def validate_discretization(coarse,fine):
     """A depth certificate must not mix simultaneous transfer/grid changes."""
     a,b=coarse['atmosphere'],fine['atmosphere']
-    from wd_spectra._cool.heminus_join import METADATA_KEY,HARD_JOIN
-    if a.get(METADATA_KEY,HARD_JOIN)!=b.get(METADATA_KEY,HARD_JOIN):
-        raise ValueError('depth certification requires the same He-minus opacity join')
-    if bool(a.get('experimental_mass_conservative_transfer',False))!=bool(b.get('experimental_mass_conservative_transfer',False)):
+    if a['transfer_discretization']!=b['transfer_discretization']:
         raise ValueError('depth certification requires the same transfer discretization')
-    for key in ('experimental_structure_n_angle','experimental_thermal_wavelength_maximum_angstrom',
-                'experimental_thermal_wavelength_count'):
-        if a.get(key)!=b.get(key):
+    for key in ('structure_n_angle','thermal_wavelength_maximum_angstrom','thermal_wavelength_count'):
+        if a[key]!=b[key]:
             raise ValueError('depth certification requires unchanged structure wavelength/angular quadratures')
 
 
@@ -60,7 +62,7 @@ def main():
     if args.coarse_run.name!=args.fine_run.name:raise ValueError('depth comparison requires identical Teff')
     metadata=[]
     for path in (args.coarse_run,args.fine_run):
-        meta=json.loads((path/'experimental-metadata.json').read_text())
+        meta=json.loads((path/'metadata.json').read_text())
         state=meta['atmosphere']
         if not (state['radiative_equilibrium_converged'] and state['maximum_all_depth_total_flux_residual']<.003
                 and state['maximum_relative_cell_energy_balance_residual']<.003

@@ -31,7 +31,8 @@ args.output.mkdir(parents=True)
 kind, teff, *resolution = args.case.split("-")
 quality = "standard" if resolution else "production"
 if kind == "dz":
-    # Object parameters/abundances only, never the saved atmosphere arrays.
+    # Object parameters/abundances only, never the saved atmosphere arrays;
+    # config_from_stored drops stored fields that DZConfig no longer has.
     with np.load(
         Path("tests/data/spectral_regressions") / (args.case + ".npz")
     ) as saved:

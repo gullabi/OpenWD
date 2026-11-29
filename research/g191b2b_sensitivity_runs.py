@@ -96,7 +96,7 @@ def main():
     grid=np.unique(np.concatenate([np.asarray(extra_grid)]+[reduced_light_metal_wavelength(
         db,e,n,photoionization_threshold_data=thresholds.get(e)) for e,n in counts.items()]))
     if args.refine_grid:grid=np.unique(np.r_[grid,np.sqrt(grid[:-1]*grid[1:])])
-    common=dict(experimental=True,exploratory=True,smoke_only=False,case=args.case,
+    common=dict(exploratory=True,smoke_only=False,case=args.case,
         host_parameters=seedmeta['host_parameters'],abundances=seedmeta['abundances'],
         extra_background_abundances=extra_abundances,levels_per_charge=counts,
         host_directory=seedmeta['host_directory'],host_atmosphere_convergence='converged',
