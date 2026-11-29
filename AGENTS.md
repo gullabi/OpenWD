@@ -11,7 +11,7 @@ This is the fork `gullabi/OpenWD` of upstream `kareemelbadry/OpenWD`. Its
 
 | Fork PR | Option | What | Upstream |
 | --- | --- | --- | --- |
-| #1 | `include_finite_nuclear_mass` | Finite proton mass in the H2db Balmer positions | in upstream (#80, #81) |
+| #1 | `include_finite_nuclear_mass` | Finite proton mass in the H2db Balmer positions | in upstream (#80) |
 | #2 | `include_intrashell_lines` | n=2 → 2 components | in upstream (#81) |
 | #3 | `balmer_line_broadening="motional"`, `motional_scale` | Motional Stark kernel, Hα, second order | in upstream (#81) |
 | #4 | none | Merge of upstream `main` up to #80 | n/a |
