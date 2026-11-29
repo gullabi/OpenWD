@@ -283,9 +283,11 @@ class ModelData:
 
     @property
     def motional_stark_table(self) -> Path:
-        """Delta alpha of the H-alpha components (tools/build_motional_stark_table.py)."""
+        """Prefer the Balmer table, with support for older external data roots."""
 
-        return self.cache / "motional-stark/halpha_motional_stark.npz"
+        table = self.cache / "motional-stark/balmer_motional_stark.npz"
+        legacy = table.with_name("halpha_motional_stark.npz")
+        return legacy if not table.is_file() and legacy.is_file() else table
 
     @property
     def h2_h2_cia(self) -> Path:
