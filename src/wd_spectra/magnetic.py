@@ -540,6 +540,66 @@ def _stimulated_emission_ratio(
     )
 
 
+def _motional_stark_field_bracket(
+    table: MotionalStarkTable, field: float,
+) -> tuple[float, float, float] | None:
+    """Bracket the field by model samples for a continuous kernel transition."""
+
+    if not table.profiles:
+        return None  # Legacy second-order-only tables keep their original selection.
+    grid = np.union1d(table.field_megagauss, table.profile_field_megagauss)
+    if grid.size < 2:
+        return None
+    # Join the boundary samples to the existing Stark fallback over one grid
+    # interval without extrapolating the tabulated coefficients or profiles.
+    grid = np.r_[grid[0] - (grid[1] - grid[0]), grid, grid[-1] + (grid[-1] - grid[-2])]
+    upper = int(np.searchsorted(grid, field))
+    if upper == 0 or upper == grid.size or grid[upper] == field:
+        return None
+    left, right = grid[upper - 1], grid[upper]
+    return float(left), float(right), float((field - left) / (right - left))
+
+
+def _motional_stark_kernels(
+    table: MotionalStarkTable,
+    labels: ArrayLike,
+    field: float,
+    temperature: FloatArray,
+    bracket: tuple[float, float, float] | None,
+    motional_scale: float,
+) -> tuple[tuple[float, float, tuple[FloatArray, FloatArray] | None], ...]:
+    """Return weights, polarizabilities and profiles for the local component."""
+
+    def lookup(sample: float) -> tuple[float, tuple[FloatArray, FloatArray] | None]:
+        delta_alpha = table.delta_alpha_at(labels, sample)
+        profile = None if np.isfinite(delta_alpha) else table.profile_at(labels, sample, temperature)
+        return delta_alpha, profile
+
+    def contributions(fraction, delta_alpha, profile):
+        if profile is None or motional_scale >= 1.0:
+            return ((fraction, delta_alpha, profile),)
+        doppler = ((fraction * (1.0 - motional_scale), 0.0, None),)
+        if motional_scale == 0.0:
+            return doppler
+        return doppler + ((fraction * motional_scale, delta_alpha, profile),)
+
+    if bracket is None:
+        return contributions(1.0, *lookup(field))
+    left, right, fraction = bracket
+    left_alpha, left_profile = lookup(left)
+    right_alpha, right_profile = lookup(right)
+    if np.isfinite(left_alpha) and np.isfinite(right_alpha):
+        return ((1.0, (1.0 - fraction) * left_alpha + fraction * right_alpha, None),)
+    if not (np.isfinite(left_alpha) or np.isfinite(right_alpha)):
+        if left_profile is None and right_profile is None:
+            return ((1.0, np.nan, None),)
+        if left_profile is not None and right_profile is not None:
+            profile = table.profile_at(labels, field, temperature)
+            if profile is not None:
+                return contributions(1.0, np.nan, profile)
+    return contributions(1.0 - fraction, left_alpha, left_profile) + contributions(fraction, right_alpha, right_profile)
+
+
 def h2db_balmer_manifolds(
     atmosphere: Atmosphere,
     wavelength_angstrom: ArrayLike,
@@ -563,11 +623,11 @@ def h2db_balmer_manifolds(
     emission) to the zero-field line strength at each depth before ray-angle
     factors are applied.
 
-    With ``motional_stark_table`` every component it lists at this field takes
-    the motional Stark kernel with its shift scaled by ``motional_scale`` (0:
-    Doppler only) in place of the zero-field Stark template: the second-order
-    exponential, or the exact profile where second order fails (its
-    wavelength offsets scaled by ``motional_scale``).
+    The motional Stark table supplies second-order or tabulated kernels.
+    Between samples that select different kernels, blend their opacity and
+    dispersion at the current component frequency. ``motional_scale`` scales
+    the shifts. For a tabulated profile below unit scale it also interpolates
+    from the unperturbed Doppler kernel to the tabulated strength distribution.
     """
 
     wavelength = _validate_grid(wavelength_angstrom)
@@ -581,6 +641,10 @@ def h2db_balmer_manifolds(
     shape = (wavelength.size, atmosphere.n_depth)
     manifolds = {-1: np.zeros(shape), 0: np.zeros(shape), 1: np.zeros(shape)}
     phases = {-1: np.zeros(shape), 0: np.zeros(shape), 1: np.zeros(shape)}
+    bracket = (
+        _motional_stark_field_bracket(motional_stark_table, field)
+        if motional_stark_table is not None else None
+    )
     for line in BALMER_LINES:
         level = line.upper_level
         if level > maximum_upper_level or level not in database.transitions_by_upper_level:
@@ -609,27 +673,32 @@ def h2db_balmer_manifolds(
                     atmosphere.temperature, rest_frequency, component_frequency
                 )
             )[np.newaxis, :]
-            kernel = template
+            selections = ((1.0, np.nan, None),)
             if motional_stark_table is not None and components.labels is not None:
-                delta_alpha = motional_stark_table.delta_alpha_at(components.labels[index], field)
-                if np.isfinite(delta_alpha):
-                    kernel = _motional_stark_template(
-                        template, component_frequency,
-                        motional_scale * motional_stark_shift_hz(delta_alpha, field, atmosphere.temperature),
-                        atmosphere.temperature, dispersion)
-                    shift = 0.0
-                elif (profile := motional_stark_table.profile_at(
-                        components.labels[index], field, atmosphere.temperature)) is not None:
+                selections = _motional_stark_kernels(
+                    motional_stark_table, components.labels[index], field, atmosphere.temperature, bracket, motional_scale,
+                )
+            q = int(np.sign(delta_m))
+            for fraction, delta_alpha, profile in selections:
+                kernel, translation = template, shift
+                if profile is not None:
                     kernel = _motional_stark_template(
                         template, component_frequency, None, atmosphere.temperature,
-                        dispersion, (motional_scale * profile[0], profile[1]))
-                    shift = 0.0
-            q = int(np.sign(delta_m))
-            manifolds[q] += weight * _translated_profile(kernel, wavelength, shift)
-            if dispersion:
-                phases[q] += weight * _translated_profile(
-                    kernel, wavelength, shift, kernel.dispersion
-                )
+                        dispersion, (motional_scale * profile[0], profile[1]),
+                    )
+                    translation = 0.0
+                elif np.isfinite(delta_alpha):
+                    motional_shift = motional_scale * motional_stark_shift_hz(delta_alpha, field, atmosphere.temperature)
+                    kernel = _motional_stark_template(
+                        template, component_frequency, motional_shift, atmosphere.temperature, dispersion,
+                    )
+                    translation = 0.0
+                component_weight = weight * fraction
+                manifolds[q] += component_weight * _translated_profile(kernel, wavelength, translation)
+                if dispersion:
+                    phases[q] += component_weight * _translated_profile(
+                        kernel, wavelength, translation, kernel.dispersion,
+                    )
     result = PolarizedOpacity(manifolds[-1], manifolds[0], manifolds[1])
     if dispersion:
         return result, PolarizedOpacity(phases[-1], phases[0], phases[1])

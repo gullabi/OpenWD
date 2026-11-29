@@ -1402,12 +1402,23 @@ class MotionalStarkTable:
 @lru_cache(maxsize=2)
 def _read_motional_stark_cached(path_string: str) -> MotionalStarkTable:
     with np.load(path_string) as values:
+        field = np.asarray(values["field_megagauss"], dtype=np.float64)
+        labels = [tuple(int(x) for x in label) for label in values["labels"]]
+        delta_alpha = {label: np.asarray(row, dtype=np.float64)
+                       for label, row in zip(labels, values["delta_alpha"])}
+        profile_keys = {
+            "profile_field_megagauss", "profile_temperature_kelvin", "profile_quantile_levels",
+            "profile_blue_angstrom", "profile_red_angstrom", "profile_blue_share", "profile_red_share",
+        }
+        if profile_keys.isdisjoint(values.files):
+            return MotionalStarkTable(field, delta_alpha)
+        missing = profile_keys.difference(values.files)
+        if missing:
+            raise ValueError(f"Incomplete motional Stark profiles: missing {', '.join(sorted(missing))}")
         knots = np.concatenate((values["profile_blue_angstrom"], values["profile_red_angstrom"]), axis=-1)
         shares = np.stack((values["profile_blue_share"], values["profile_red_share"]), axis=-1)
-        labels = [tuple(int(x) for x in label) for label in values["labels"]]
         return MotionalStarkTable(
-            np.asarray(values["field_megagauss"], dtype=np.float64),
-            {label: np.asarray(row, dtype=np.float64) for label, row in zip(labels, values["delta_alpha"])},
+            field, delta_alpha,
             np.asarray(values["profile_field_megagauss"], dtype=np.float64),
             np.asarray(values["profile_temperature_kelvin"], dtype=np.float64),
             np.asarray(values["profile_quantile_levels"], dtype=np.float64),

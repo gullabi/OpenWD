@@ -1,8 +1,11 @@
 """Motional Stark kernel of the H-alpha and H-beta Zeeman components (balmer_line_broadening="motional")."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
+from wd_spectra import DAHConfig
 from wd_spectra._compat import trapezoid
 from wd_spectra.atmosphere import gray_hydrogen_atmosphere
 from wd_spectra.constants import BOLTZMANN, HYDROGEN_MASS, LIGHT_SPEED
@@ -13,7 +16,8 @@ from wd_spectra.magnetic import (
 from wd_spectra.magnetic_atomic import (
     MotionalStarkTable, read_h2db_transition_database, read_motional_stark_table,
 )
-from wd_spectra.models.common import ModelData
+from wd_spectra.models.common import AtmosphereConvergenceWarning, ModelData
+from wd_spectra.models.dah import compute_dah
 from wd_spectra.opacity import BALMER_LINES
 
 
@@ -245,3 +249,68 @@ def test_exact_profiles_with_dispersion_at_98_megagauss():
     manifolds = h2db_balmer_manifolds(atmosphere, wave, 98., db, templates=templates, maximum_upper_level=4,
                                       dispersion=True, motional_stark_table=table)
     assert all(np.all(np.isfinite(getattr(m, q))) for m in manifolds for q in ("minus", "pi", "plus"))
+
+
+def test_legacy_halpha_table_is_selected_and_read(tmp_path):
+    data = ModelData(tmp_path)
+    updated = data.motional_stark_table
+    updated.parent.mkdir(parents=True)
+    legacy = updated.with_name("halpha_motional_stark.npz")
+    label = (0, 1, 2, -1, 1, 2)
+    np.savez(legacy, field_megagauss=[100.0, 110.0], labels=[label], delta_alpha=[[2.0, 4.0]])
+
+    assert data.motional_stark_table == legacy
+    table = read_motional_stark_table(data.motional_stark_table)
+    assert table.delta_alpha_at(label, 105.0) == 3.0
+    assert table.profile_at(label, 105.0, np.array([17_000.0])) is None
+
+    updated.touch()
+    assert data.motional_stark_table == updated
+
+
+def test_zero_motional_scale_uses_unperturbed_strengths():
+    db, table = _data()
+    field = 155.0
+    label = (0, 1, 2, -1, 1, 4)
+    atmosphere = gray_hydrogen_atmosphere(17_000.0, 8.0, n_depth=8)
+    templates = _kurucz_griem_templates(atmosphere, 4, False)
+    wavelength = np.arange(4135.0, 4144.01, 0.05)
+    knots, shares = table.profiles[label]
+    # Changing a valid exact profile's area must leave the zero-scale limit alone.
+    stronger = replace(table, profiles={**table.profiles, label: (knots, 2.0 * shares)})
+    for scale in (0.0, 0.5):
+        spectra = [h2db_balmer_manifolds(
+            atmosphere, wavelength, field, db, templates=templates, maximum_upper_level=4,
+            motional_stark_table=model, motional_scale=scale,
+        ).minus for model in (table, stronger)]
+        if scale == 0.0:
+            np.testing.assert_array_equal(*spectra)
+        else:
+            assert np.max(np.abs(spectra[1] - spectra[0])) > 1e-3 * np.max(spectra[0])
+
+
+def test_stokes_spectrum_is_continuous_across_a_motional_kernel_transition():
+    # At 410 MG Hbeta 2s0-4d0 changes from second order to a tabulated profile.
+    config = DAHConfig(
+        effective_temperature=17_000.0, logg=8.0, field_angle_deg=45.0,
+        include_rwa_photoionization=False, include_magnetic_eos=False,
+        balmer_line_broadening="motional", polarized_transfer="full-stokes-iquv", return_stokes=True,
+    )
+    atmosphere = gray_hydrogen_atmosphere(17_000.0, 8.0, n_depth=24)
+    wavelength = np.arange(4260.0, 4330.01, 1.0)
+    spectra = []
+    for field in (409.9999, 410.0, 410.0001):
+        with pytest.warns(AtmosphereConvergenceWarning):
+            result = compute_dah(
+                replace(config, magnetic_field_megagauss=field), wavelength,
+                initial_atmosphere=atmosphere, relax_atmosphere=False,
+            )
+        spectra.append(result.spectrum)
+
+    center = spectra[1]
+    for spectrum in (spectra[0], spectra[2]):
+        np.testing.assert_allclose(spectrum.surface_flux_lambda, center.surface_flux_lambda, rtol=2e-6)
+        np.testing.assert_allclose(
+            spectrum.surface_flux_v_lambda / spectrum.surface_flux_lambda,
+            center.surface_flux_v_lambda / center.surface_flux_lambda, rtol=0.0, atol=2e-7,
+        )
