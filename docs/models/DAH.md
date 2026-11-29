@@ -154,7 +154,28 @@ the equilibrium checks and absolute-flux agreement.
 | `balmer_line_broadening` | `"zero_field_stark"` | `"motional"`: above 1 MG each Hα component in the motional Stark table takes a one-sided exponential (mean shift s = Δα kT β²/M) convolved with the thermal Doppler profile in place of the zero-field Stark kernel (Pavlov & Mészáros 1993, Eqs. 3.27–3.31; Rosato 2023, Eq. 3). Components the table flags, and all higher Balmer lines, keep the zero-field kernel. |
 | `motional_scale` | `1.0` | Factor on the motional shift s; `0` leaves the Doppler profile alone. Used only with `"motional"`. |
 | `include_paschen_brackett_lines` | `False` | The H2db components of the Paschen and Brackett lines (lower level n=3, 4, upper n′ > n), which the field moves into 3400–8000 Å (at 150–320 MG mostly the q = +1 components). Each zero-field line (Tremblay–Bergeron Stark–Doppler opacity) is shared among its components with their Δm-resolved oscillator strengths E d from H2db and the LTE share of the lower substate among the n² substates of its shell, scaled by the local shell population as the Balmer lines are; unlike the Balmer route, lines are not renormalized to their zero-field strength. Reads `h2db_paschen_brackett_subset.npz` (β ≤ 0.25; transitions whose f reaches 10⁻³ inside 3400–8000 Å). The common table limit is about 1175 MG, or 1174 MG with `include_finite_nuclear_mass=True` because the position correction increases the lookup field. Widths are the zero-field Stark–Doppler profiles of the parent lines (no motional Stark broadening); same-shell n → n lines are not included. Synthesis only. |
-| `include_cyclotron_absorption` | `False` | Free electrons in the field: the zero-field free–free and Thomson terms are replaced by the cold magneto-ionic coefficients of the two circular modes, with the Doppler-broadened cyclotron resonance at λ_c = 2πm_e c²/(eB) (10 710 Å / B[100 MG]) and its dispersion (Faraday rotation and conversion); wing collision rate = the zero-field free–free rate. Synthesis only: the structure stays the nonmagnetic DA. The code removed upstream on 2026-10-29, restored opt-in. |
+| `include_cyclotron_absorption` | `False` | Replaces the zero-field free–free and Thomson terms with the cold magneto-ionic response, including cyclotron absorption, scattering and dispersion. Applies during synthesis on the nonmagnetic DA structure. |
+
+### Cyclotron synthesis
+
+The co-rotating circular component has a Doppler-broadened resonance at
+λ_c = 2πm_e c²/(eB), about 10,710 Å × (100 MG / B). For example, a 300 MG
+field puts the core near 3570 Å, below the default grid's 3600 Å start. Pass
+an explicit wavelength grid such as `np.arange(3500.0, 3700.01, 0.25)` to
+`run_model` to sample that core. Check wavelength convergence for the
+fields, ray angles and instrumental resolution used in a fit.
+
+For a built-in dipole, set `disk_field_bins=None` and leave
+`disk_component_drift_angstrom=None`. Both compression modes can shift
+cyclotron features by replacing a range of fields with a representative
+value. For custom surface maps, check convergence with surface resolution.
+
+The wing collision rate uses the zero-field free–free opacity. Even with
+full-Stokes transfer, cyclotron scattering uses the scalar mean intensity
+at each wavelength, projected into the outgoing polarization. This
+approximation omits the angular and polarization dependence of the incoming
+radiation and frequency redistribution. Treat inferred resonance-core
+amplitudes and polarizations as exploratory.
 
 `paper_dah_config(**parameters)` returns a `DAHConfig` with the zero-field
 EOS and H I bound–free opacity at all fields (`include_rwa_photoionization`,

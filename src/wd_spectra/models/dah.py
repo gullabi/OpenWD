@@ -83,6 +83,7 @@ class DAHConfig:
     below 0.05 MG and a radiative atmosphere at stronger fields.
     ``return_stokes=True`` requires full transfer and uncompressed dipoles;
     it returns optical-convention IQUV in a common observer sky basis.
+    Opt-in cyclotron synthesis requires uncompressed dipoles even for Stokes I.
     """
 
     effective_temperature: float = 16_700.0
@@ -120,7 +121,7 @@ class DAHConfig:
     include_cyclotron_absorption: bool = False
 
 
-def _validate_stokes_config(config: DAHConfig, *, custom_surface_cells: bool = False) -> None:
+def _validate_transfer_config(config: DAHConfig, *, custom_surface_cells: bool = False) -> None:
     if not np.isfinite(config.sky_position_angle_deg):
         raise ValueError("sky_position_angle_deg must be finite")
     if config.sky_position_angle_deg != 0.0 and not config.return_stokes:
@@ -133,6 +134,16 @@ def _validate_stokes_config(config: DAHConfig, *, custom_surface_cells: bool = F
         if (not custom_surface_cells and config.field_geometry == "dipole"
                 and config.disk_field_bins is not None):
             raise ValueError("return_stokes requires disk_field_bins=None for a dipole")
+    if (
+        config.include_cyclotron_absorption
+        and not custom_surface_cells
+        and config.field_geometry == "dipole"
+        and (config.disk_field_bins is not None or config.disk_component_drift_angstrom is not None)
+    ):
+        raise ValueError(
+            "include_cyclotron_absorption requires disk_field_bins=None and "
+            "disk_component_drift_angstrom=None for a dipole"
+        )
 
 
 # The 2026 paper comparison (Section ``sec:dah``): zero-field EOS and bound-free
@@ -182,7 +193,7 @@ def dah_surface_cells(
     estimate is used, matching the selected synthesis data.
     """
 
-    _validate_stokes_config(config)
+    _validate_transfer_config(config)
     drift = config.disk_component_drift_angstrom
     if drift is not None and (not np.isfinite(drift) or drift <= 0.0):
         raise ValueError("disk_component_drift_angstrom must be finite and positive")
@@ -324,7 +335,7 @@ def structure_field_megagauss(cells: SurfaceCells) -> float:
 def _validate(config: DAHConfig, *, custom_surface_cells: bool = False) -> None:
     if not isinstance(config, DAHConfig):
         raise TypeError("compute_dah requires a DAHConfig")
-    _validate_stokes_config(config, custom_surface_cells=custom_surface_cells)
+    _validate_transfer_config(config, custom_surface_cells=custom_surface_cells)
     if not np.isfinite(config.effective_temperature) or not (
         5_000.0 <= config.effective_temperature <= 40_000.0
     ):

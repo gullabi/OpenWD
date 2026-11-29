@@ -1776,9 +1776,10 @@ def synthesize_magnetic_hydrogen_spectrum(
                 a_i, a_q, a_v = PolarizedOpacity(*free.absorption).stokes(cosine)
                 s_i, s_q, s_v = PolarizedOpacity(*free.scattering).stokes(cosine)
                 # Extinction carries both parts with their dichroism; the thermal
-                # part emits B and the scattered part re-emits J in its own
-                # polarization (unpolarized re-emission would feed the mode the
-                # resonance cannot absorb).
+                # part emits B. Project the scalar mean intensity J into the
+                # outgoing polarization of the scattered radiation. This coherent
+                # source neglects the angular and polarization dependence of the
+                # incoming radiation.
                 eta_i = eta_i + a_i
                 eta_q = eta_q + a_q + s_q
                 eta_v = eta_v + a_v + s_v
