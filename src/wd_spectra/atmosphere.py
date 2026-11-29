@@ -2124,6 +2124,7 @@ def radiative_equilibrium_helium_atmosphere(
     resume_supplied_structure_in_formal_flux_phase: bool = True,
     transfer_discretization: Literal["optical-depth", "column-mass"] = "optical-depth",
     early_lower_boundary_escape_limit: float | None = None,
+    use_ml2_onset_proposals: bool = False,
     iteration_callback: Callable[
         [int, Atmosphere, Mapping[str, object]], None
     ]
@@ -3141,6 +3142,7 @@ def radiative_equilibrium_helium_atmosphere(
         ),
         transfer_discretization=transfer_discretization,
         early_lower_boundary_escape_limit=early_lower_boundary_escape_limit,
+        use_ml2_onset_proposals=use_ml2_onset_proposals,
         iteration_callback=iteration_callback,
         metadata={
             **{

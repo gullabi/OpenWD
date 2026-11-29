@@ -174,6 +174,19 @@ validated where the radiative flux points inward.
 `convective_trial_correction_enabled` and
 `convective_trial_correction_proposals` record its use.
 
+## ML2 onset proposals (column-mass DB)
+
+`use_ml2_onset_proposals=True` (set by `compute_db` for column-mass cells)
+changes the local-energy completion direction after the solver has measured a
+failure of its linear model: a rejected direction, or an accepted step with a
+line-search factor below one half. The anchor's all-depth flux must already
+be within the flux tolerance. The proposal solves the dense workflow's cheap
+energy model, with exact ML2 algebra in the signed element velocity and
+linearized transfer. It is marked limited, so it never certifies
+stationarity. `ml2_onset_proposal` records the proposals, their reasons,
+inner solver status and model residuals, and the failures it declined
+because the flux was not yet balanced.
+
 ## Progress output
 
 The canary tests print the elapsed time, the phase, the all-depth residual,
