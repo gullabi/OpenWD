@@ -125,10 +125,18 @@ The remaining fields are numerical controls. Keep their defaults.
 
 ### Helium hosts (DZ, DBZ)
 
-- **Equation of state.** Inside the He-REOS.3 table (Becker et al. 2014), the
-  helium mass density and internal energy come from the table. The first
-  ionization potentials of C, Na, Mg, Ca and Fe are lowered with the
-  dense-helium fit of Blouin et al. (2018).
+- **Equation of state.** Hummer–Mihalas helium supplies the ionization and the
+  ideal pressure. The He-REOS.3 table (Becker et al. 2014) adds only its
+  non-ideal excess, the interaction of neutral helium: the excess Gibbs
+  potential relative to Hummer–Mihalas, from the table's densities on the
+  neutral isotherms (T ≤ 20,000 K). Density, c_P, Q and ∇_ad come from that one
+  potential (C3), so they are consistent and have no kinks at the isotherms.
+  The excess fades as helium ionizes (with the HM neutral fraction squared
+  above 20,000 K) and in the dilute gas. Before 2026-11-29 the table itself
+  supplied density, energy and their derivatives everywhere, which made ∇_ad
+  nearly constant between the 10, 20 and 30 kK isotherms and wrong in the He I
+  ionization zone. The first ionization potentials of C, Na, Mg, Ca and Fe are
+  lowered with the dense-helium fit of Blouin et al. (2018).
 - **He⁻ free–free.** The dilute coefficient is reduced for a dense fluid
   (Iglesias et al. 2002). The helium structure factor uses the Rogers–Young
   closure (Rogers & Young 1984) with the Ross & Young (1986) potential.

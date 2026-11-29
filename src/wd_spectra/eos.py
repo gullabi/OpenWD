@@ -1733,6 +1733,30 @@ def hummer_mihalas_helium_lte_with_reos3(
         np.asarray(temperature, dtype=np.float64),
         np.asarray(gas_pressure, dtype=np.float64),
     )
+    if table.interpolation == "hm-excess":
+        base = hummer_mihalas_helium_lte(
+            temperature,
+            gas_pressure,
+            maximum_level=maximum_level,
+            neutral_radius_scale=neutral_radius_scale,
+            correlated_microfields=correlated_microfields,
+        )
+        compressibility = 1.0 + base.mean_ion_charge + table.hm_excess(
+            gas_pressure,
+            temperature,
+            maximum_level=maximum_level,
+            neutral_radius_scale=neutral_radius_scale,
+            correlated_microfields=correlated_microfields,
+        )[0]
+        if np.any(compressibility <= 0.0):
+            raise ValueError("REOS excess gives a non-positive compressibility")
+        return hummer_mihalas_helium_lte_at_nuclei_density(
+            temperature,
+            gas_pressure / (BOLTZMANN * temperature * compressibility),
+            maximum_level=maximum_level,
+            neutral_radius_scale=neutral_radius_scale,
+            correlated_microfields=correlated_microfields,
+        )
     tabulated_density, _, inside = table.evaluate(gas_pressure, temperature)
     if np.all(inside):
         mass_density = tabulated_density
@@ -1774,6 +1798,8 @@ def _hummer_mihalas_helium_specific_enthalpy(
     helium_reos3_table: HeliumREOS3Table | None = None,
     separate_neutral_translation: bool = False,
 ) -> tuple[FloatArray, HeliumLTEState]:
+    if helium_reos3_table is not None and helium_reos3_table.interpolation == "hm-excess":
+        raise ValueError("the HM-excess REOS3 enthalpy is analytic; use the thermodynamics")
     state = (
         hummer_mihalas_helium_lte(
             temperature,
@@ -1863,14 +1889,21 @@ def hummer_mihalas_helium_thermodynamics(
     epsilon = 2.0e-4
     cooler_temperature = temperature * np.exp(-epsilon)
     hotter_temperature = temperature * np.exp(epsilon)
+    # The "hm-excess" table adds a smooth analytic excess to the HM EOS, so
+    # the HM derivatives are taken as for the ideal-pressure EOS.
+    hm_excess = (
+        helium_reos3_table is not None
+        and helium_reos3_table.interpolation == "hm-excess"
+    )
+    derivative_table = None if hm_excess else helium_reos3_table
     cooler_enthalpy, cooler = _hummer_mihalas_helium_specific_enthalpy(
         cooler_temperature,
         gas_pressure,
         maximum_level=maximum_level,
         neutral_radius_scale=neutral_radius_scale,
         correlated_microfields=correlated_microfields,
-        helium_reos3_table=helium_reos3_table,
-        separate_neutral_translation=helium_reos3_table is None,
+        helium_reos3_table=derivative_table,
+        separate_neutral_translation=derivative_table is None,
     )
     hotter_enthalpy, hotter = _hummer_mihalas_helium_specific_enthalpy(
         hotter_temperature,
@@ -1878,8 +1911,8 @@ def hummer_mihalas_helium_thermodynamics(
         maximum_level=maximum_level,
         neutral_radius_scale=neutral_radius_scale,
         correlated_microfields=correlated_microfields,
-        helium_reos3_table=helium_reos3_table,
-        separate_neutral_translation=helium_reos3_table is None,
+        helium_reos3_table=derivative_table,
+        separate_neutral_translation=derivative_table is None,
     )
     state = (
         hummer_mihalas_helium_lte(
@@ -1889,7 +1922,7 @@ def hummer_mihalas_helium_thermodynamics(
             neutral_radius_scale=neutral_radius_scale,
             correlated_microfields=correlated_microfields,
         )
-        if helium_reos3_table is None
+        if helium_reos3_table is None or hm_excess
         else hummer_mihalas_helium_lte_with_reos3(
             temperature,
             gas_pressure,
@@ -1903,7 +1936,32 @@ def hummer_mihalas_helium_thermodynamics(
         (hotter_enthalpy - cooler_enthalpy)
         / (hotter_temperature - cooler_temperature)
     )
-    if helium_reos3_table is None:
+    if hm_excess:
+        # HM at fixed P (neutral translation separated), plus the excess
+        # potential phi = G_ex/(R T): Z = 1 + z + phi_p, h_ex = -R T phi_t.
+        specific_gas_constant = BOLTZMANN / HELIUM_MASS
+        phi_p, phi_t, phi_tt, phi_pt = helium_reos3_table.hm_excess(
+            gas_pressure,
+            temperature,
+            maximum_level=maximum_level,
+            neutral_radius_scale=neutral_radius_scale,
+            correlated_microfields=correlated_microfields,
+        )
+        hm_compressibility = 1.0 + state.mean_ion_charge
+        compressibility = hm_compressibility + phi_p
+        hm_slope = (
+            np.log1p(hotter.mean_ion_charge) - np.log1p(cooler.mean_ion_charge)
+        ) / (2.0 * epsilon)
+        specific_heat = specific_heat + 2.5 * specific_gas_constant - specific_gas_constant * (
+            phi_t + phi_tt
+        )
+        expansion = 1.0 + (
+            hm_compressibility * hm_slope + phi_pt
+        ) / compressibility
+        adiabatic_gradient = (
+            specific_gas_constant * compressibility * expansion / specific_heat
+        )
+    elif helium_reos3_table is None:
         specific_heat += 2.5 * BOLTZMANN / HELIUM_MASS
         # rho = m_He P/[kT(1+Z)]. log1p retains the response of trace ions
         # instead of losing it underneath the explicit -ln T dependence.
