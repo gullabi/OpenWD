@@ -86,19 +86,22 @@ Without it, the script uses `paper_dah_config` (see
   [H2db data](https://doi.org/10.18419/DARUS-2118)). π components absorb in
   proportion to sin²ψ and σ± components to (1 + cos²ψ)/2, where ψ is the
   angle between the field and the ray.
-- **Line profiles.** Each component has the Kurucz/Griem Stark profile
+- **Line profiles.** By default each component has the Kurucz/Griem Stark
+  profile
   ([Kurucz 1970](https://articles.adsabs.harvard.edu/pdf/1970SAOSR.309.....K)),
   as in [Moss et al. (2024)](https://doi.org/10.1093/mnras/stad3825). The
-  component strengths are normalized so that their sum equals the zero-field
-  line strength.
+  opt-in `balmer_line_broadening="motional"` gives Hα and Hβ components
+  motional Stark profiles instead (see [options](#other-physics-options)).
+  The component strengths are normalized so that their sum equals the
+  zero-field line strength.
 - **Continuum and EOS above 1 MG.** Each surface element solves a magnetic
   Saha/Hummer–Mihalas equilibrium on the fixed temperature–pressure
   structure. It includes Landau-quantized free charges, field-dependent bound
   energies and centred-motion transverse masses. H I bound–free opacity for
   n = 1–8 uses rigid-wavefunction (RWA) photoionization cross sections
   ([Rohrmann 2026](https://doi.org/10.1051/0004-6361/202658917)). At or below
-  1 MG the zero-field EOS and continuum apply. Cyclotron absorption is not
-  included.
+  1 MG the zero-field EOS and continuum apply. Cyclotron absorption is off
+  by default; `include_cyclotron_absorption=True` adds it to the synthesis.
 - **Transfer.** Scalar Stokes I by default, with the angle-weighted π and σ±
   opacities. Full IQUV transfer is optional.
 
@@ -208,13 +211,16 @@ from `DAHConfig`.
 
 - Accuracy degrades above about 100 MG. At high fields, stationary
   components dominate, and their shapes need a joint Stark–Zeeman treatment
-  that the per-component Kurucz/Griem profiles do not provide.
+  that the per-component Kurucz/Griem profiles do not provide. The opt-in
+  motional profiles cover only the Hα and Hβ components in their table.
 - The RWA bound–free opacity is tested against quantum cross sections only
   up to about 200 MG. Above 200 MG of visible field, the continuum is
   uncertain; the metadata records a `domain_notes` entry.
-- The atmosphere structure is nonmagnetic. Magnetic Lyman, Paschen and
-  Brackett lines, H13 and higher above 1 MG, and strong-field molecules are
-  absent.
+- The atmosphere structure is nonmagnetic. Magnetic Lyman lines, H13 and
+  higher above 1 MG, and strong-field molecules are absent. Paschen and
+  Brackett lines are absent by default; the opt-in
+  `include_paschen_brackett_lines` covers only the window-selected
+  components and uses zero-field line widths.
 - The accepted range (5000–40,000 K, log g 7–9.5) is wider than the tested
   sample.
 

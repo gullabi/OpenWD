@@ -3,6 +3,31 @@
 OpenWD calculates a white-dwarf atmosphere and its emergent spectrum from
 Teff, log g and composition. Use the configuration classes and `run_model`.
 
+## This fork (gullabi/OpenWD)
+
+This is the fork `gullabi/OpenWD` of upstream `kareemelbadry/OpenWD`. Its
+`main` is upstream `main` up to upstream PR #80 (`dbe54ed`) plus fork PRs
+#1–#7. All fork PRs but #4 add a `DAHConfig` option, off by default:
+
+| Fork PR | Option | What | Upstream |
+| --- | --- | --- | --- |
+| #1 | `include_finite_nuclear_mass` | Finite proton mass in the H2db Balmer positions | in upstream (#80) |
+| #2 | `include_intrashell_lines` | n=2 → 2 components | in upstream (#81) |
+| #3 | `balmer_line_broadening="motional"`, `motional_scale` | Motional Stark kernel, Hα, second order | in upstream (#81) |
+| #4 | none | Merge of upstream `main` up to #80 | n/a |
+| #5 | `include_paschen_brackett_lines` | n=3, 4 lower-level components | in upstream (#82) |
+| #6 | `include_cyclotron_absorption` | Cyclotron term in the synthesis | fork only; proposed upstream on branch `cyclotron-optin-upstream` |
+| #7 | `balmer_line_broadening="motional"` | Hα and Hβ, with exact F-averaged profiles where second order fails | fork only; proposed upstream on branch `ms227-upstream` |
+
+- The same `"motional"` setting gives different line profiles here (#7)
+  and upstream (Hα, second order only).
+- Fork `main` lacks upstream commits after #80, among them the review fixes
+  that upstream merged with #81 and #82 (`49f33d8`, motional Stark frequency
+  grid; `ea36e15`, Paschen and Brackett wings) and upstream #83 onward.
+  Compare with `git fetch https://github.com/kareemelbadry/OpenWD main`.
+- Physics, references and limits of each option: the
+  [DAH guide](docs/models/DAH.md#other-physics-options).
+
 ## 1. Check the installation
 
 If OpenWD is not installed, follow [installation](docs/installation.md). Run
