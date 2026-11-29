@@ -45,6 +45,7 @@ spectrum covers 3500–9900 Å in 0.2 Å steps. Give `wavelength=` to
 | `quality` | `"standard"` | `"quick"` (24 depths), `"standard"` (48 depths), `"production"` (72 depths). |
 | `mixing_length_alpha` | 1.25 | ML2 convection parameter. `None` gives a radiative atmosphere. |
 | `structure_maximum_metal_lines`, `formal_maximum_metal_lines` | `None` (25,000) | Line budgets of the structure and the spectrum. |
+| `microturbulent_velocity_kms` | 0 | Most-probable microturbulent speed ξ (km/s) added to the thermal Doppler width of the metal lines, sqrt(2kT/m + ξ²), in the structure and the spectrum. |
 | `magnetic_field_megagauss` | 0 | Field strength. Zero gives the nonmagnetic spectrum. |
 | `field_geometry` | `"dipole"` | `"dipole"` (offset dipole) or `"uniform"`. |
 | `field_strength_definition` | `"dipole-polar"` | `"dipole-polar"` or `"visible-mean"`, as in `DAHConfig`. |

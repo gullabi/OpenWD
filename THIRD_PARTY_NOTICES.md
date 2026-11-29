@@ -14,10 +14,9 @@ source-product identities and processing information. See the
 [data notes](examples/data/README.md) and the
 [ESO data policy](https://archive.eso.org/cms/eso-data-access-policy.html).
 
-The checkout-only cool-model research workflows additionally use the
-external HITRAN H2-He CIA table, which is not redistributed in this
-checkpoint. Follow the source attribution and data terms linked in
-[the research data instructions](research/cool_models/README.md). The bundled
+Molecular DAB/DBA models additionally use the external HITRAN H2-He CIA
+table, which is not redistributed. Follow the source attribution and data
+terms linked in [the installation guide](docs/installation.md#external-data). The bundled
 HNC cache (`src/wd_spectra/data/runtime/cool-models/`) is an OpenWD-generated
 research output, not a published reference table; its source models,
 provenance and limitations are documented alongside it.
@@ -199,8 +198,8 @@ OpenWD has permission to redistribute the release copies of the D6
 Opacity Project/TOPbase inputs installed under
 `src/wd_spectra/data/runtime/cache/`, on the same terms as the hot-star
 inputs above. Their source URLs and SHA-256 checksums are pinned in
-`wd_spectra.d6` (`D6_TOPBASE_FILES`, `D6_TLUSTY_TOPBASE_FILES`,
-`D6_TLUSTY_RAP_FILES`). They remain scientific data from their named projects
+`wd_spectra.d6` (`SIROCCO_TOPBASE_FILES`, `TLUSTY_TOPBASE_FILES`,
+`TLUSTY_RAP_FILES`). They remain scientific data from their named projects
 and are not covered by OpenWD's BSD source-code license:
 
 - SIROCCO-distributed TOPbase C II and O II level and photoionization files
@@ -313,11 +312,11 @@ A&A 593, A13) for Mg II; Allard & Alekseev (2014) and the Hollands et al.
 (2017) figure curves for Ca II; and Dell'Angelo et al. (2012), as presented
 in Allard et al. (2023), for Na I.
 
-The companion `mgi-b-he-6000K-density.dat`,
-`mgii-hk-he-6000K-density.dat` and `caii-hk-he-5e21-temperature.dat` contain
-figure-resolution cross sections recovered from the cited papers, with
-sources recorded in their headers. The Mg extraction scripts are included
-under `scripts/`. Credit the original authors when using these derived
+The companion `mgii-hk-he-6000K-density.dat` and
+`caii-hk-he-5e21-temperature.dat` contain figure-resolution cross sections
+recovered from the cited papers, with sources recorded in their headers. The
+tests use them as references for the computed profiles. The Mg II extraction
+script is included under `scripts/`. Credit the original authors when using these derived
 scientific data.
 
 ## Other scientific tables

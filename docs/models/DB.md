@@ -141,9 +141,21 @@ print(run.selection.workflow)  # "dense-db"
 ```
 
 The dense workflow runs in a separate single-threaded process. It uses its
-own output wavelength grid; do not pass `wavelength=`. `compute_db` keeps the
-dilute physics. It raises `DenseHeliumPhotosphereError` for a dense
-photosphere.
+own output wavelength grid; do not pass `wavelength=`. It requires
+`quality="production"`, an integer Teff and the default `mixing_length_alpha`.
+`compute_db` keeps the dilute physics. It raises `DenseHeliumPhotosphereError`
+for a dense photosphere.
+
+The dense recipe is the same at every Teff and log g. It starts from a fresh
+80-layer hydrostatic ML2/diffusion seed, takes at most 80 pseudo-time sweeps
+and then at most 40 full static correction attempts. The structure uses
+8-angle column-mass transfer and a thermal quadrature extended to 10⁸ Å.
+Local table and trace-ion guards stay active; no Teff threshold selects a
+different EOS. The run writes its files under `worker/` in the output
+directory: the atmosphere in `worker/<Teff>/` (`spectrum.txt`,
+`structure.npz`, `metadata.json`, `summary.json`) and the independent audit in
+`worker/audit/<Teff>/qualification.json`. A model that fails the audit is
+kept, and `run.convergence_verified` is `False`.
 
 The dense-helium physics:
 
@@ -207,8 +219,8 @@ to the dense-fluid photometry of
 
 - LTE and 1D mixing-length convection. Above about 40,000 K, NLTE matters;
   use [DOConfig](DO-DAO.md).
-- The dense-helium treatment is experimental. Its pressure ionization and
-  dense opacities are untested by observations at these densities.
+- The pressure ionization and the dense opacities of the dense-helium
+  treatment are untested by observations at these densities.
 
 See also the general [limitations](../limitations.md).
 

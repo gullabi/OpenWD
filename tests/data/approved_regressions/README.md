@@ -12,7 +12,9 @@ unchanged frozen structure from `../spectral_regressions`, `../daz_regressions`,
 forbidden, and compares it with the file here at the test's tolerance. Only
 current default physics is checked; superseded approvals and the scripts and
 manifests that recorded each physics change are in git history (removed
-2026-10-29). The last approvals were the 2026-10-27 Montreal neutral-hydrogen
+2026-10-29). The `research/capture_*_controls.py` scripts named below were
+removed after their controls were frozen; they are in git history at commit
+e631345. The last approvals were the 2026-10-27 Montreal neutral-hydrogen
 defaults (`da-3000`, `da-4000`, `da-5000`), combined with full hydrogen
 dissolution on 2026-10-28 for every other hydrogen-bearing case; `db-22000`
 dates from the 2026-10-01 flux-conserving numerics. On 2026-11-10 `da-3000`,

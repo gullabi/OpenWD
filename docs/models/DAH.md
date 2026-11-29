@@ -141,6 +141,9 @@ paper prescription on three representative stars with the
 [current regression controls](../../tests/data/approved_regressions/README.md).
 Separate J1007 and J1254 cold canaries calculate new atmospheres and require
 the equilibrium checks and absolute-flux agreement.
+`research/validate_dah_observed.py` runs cold-start models of the observed
+validation targets at their published parameters and scores them against the
+bundled spectra.
 
 ## Other physics options
 
