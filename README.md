@@ -63,6 +63,28 @@ convergence diagnostics in the output directory. To change the class or the
 composition, see [getting started](docs/getting-started.md). For an
 interactive version, open the [example notebook](examples/generate_spectrum.ipynb).
 
+## Model grids
+
+Precomputed grids of spectra and atmosphere structures are on
+[Box](https://caltech.box.com/s/d4ehr3bjhuq5xgfid8l2rzezyn7mpfbo). You do not
+need a Box account.
+
+| Folder | Grid | Teff (K) | log g |
+| --- | --- | --- | --- |
+| `DA_DAO` | Hydrogen (LTE) and hot hydrogen with trace helium (NLTE) | 3000–60,000 | 6.0–9.5 |
+| `DB` | Helium (LTE) | 5000–40,000 | 6.0–9.5 |
+| `DO` | Hot helium (NLTE) | 40,000–60,000 | 6.0–9.5 |
+| `DAB` | Hydrogen–helium mixtures (LTE) | 12,000–40,000 | 6.0–9.5 |
+| `DAZ` | Hydrogen with metals (LTE) | 8000–30,000 | 7.0–9.0 |
+| `DZ` | Helium with metals (LTE) | 8000–30,000 | 7.0–9.0 |
+| `sdB` | Hot subdwarf hydrogen–helium, with and without metals | 20,000–44,000 | 4.8–6.8 |
+
+Each folder has a `README.md` that describes the grid, an `index.csv` with one
+row per model and its convergence flag, and the models as `.tar.gz` archives.
+Read the folder's `README.md` before you use a grid: some grids have a few
+models flagged as not converged, or missing grid points. To compute models
+outside these ranges, [run OpenWD](#run-a-model).
+
 ## Documentation
 
 - [Getting started](docs/getting-started.md): outputs, convergence and one
