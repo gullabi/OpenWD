@@ -4,45 +4,45 @@ import pytest
 from wd_spectra.carbon_molecular import read_c2_cross_section_table
 from wd_spectra._dq.data import data_root, validate_data
 from wd_spectra._dq.runtime import make_material
-from wd_spectra._dq.swan_strength_cache import CachedSwan
-from wd_spectra._dq.dq_swan_depth_integral import SpatiallyIntegratedSwan
+from wd_spectra._dq.swan_lines import CachedSwanLines, CellAveragedSwanLines
 from wd_spectra.models.dq import DQConfig
 from wd_spectra.models.common import ModelData
 
 
-def test_default_is_checked_combination(tmp_path):
+def test_default_is_checked_combination():
     manifest = validate_data()
     assert manifest['sha256']['swan-completed.npz'] == '89f65fedf0b936a20dea3f4cc6ef9de87edc9467f1aa882e96463012e0cee943'
     assert manifest['sha256']['c2-ca-2024.npz'] == '5594b764c7cb3bc43d0ff37c560fc0329025dd0b24553d902c6b3205fc998fd3'
     with np.load(data_root()/'swan-completed.npz') as z, np.load(data_root()/'hornkohl_calibrated.npz') as h:
         assert z['lines'].shape == (3, 1261446)
         np.testing.assert_array_equal(z['lines'][:, :29004], h['lines'])
-    mat = make_material(DQConfig(), ModelData.default(), tmp_path)
-    assert isinstance(mat.integrated_swan, CachedSwan)
-    assert len(mat.integrated_swan.nu) == 1261446
-    assert mat.integrated_swan.strength_cache_bytes == 1024**3
+    mat = make_material(DQConfig(), ModelData.default())
+    assert isinstance(mat.swan_lines, CachedSwanLines)
+    assert len(mat.swan_lines.nu) == 1261446
+    assert mat.swan_lines.strength_cache_bytes == 1024**3
     assert mat.ca_table is not None
 
 
-def test_structure_cache_cap_restored_on_failure(tmp_path, monkeypatch):
-    mat = make_material(DQConfig(), ModelData.default(), tmp_path)
+def test_structure_cache_cap_restored_on_failure(monkeypatch):
+    mat = make_material(DQConfig(), ModelData.default())
     cold = next(cls for cls in type(mat).__mro__ if cls.__name__ == 'ProductionDQMaterial')
+    assert cold.__bases__[0].__name__ == 'RefractiveDQMaterial'
     def fail(self, *args, **kwargs):
-        assert self.integrated_swan.strength_cache_bytes == 32*1024**2
+        assert self.swan_lines.strength_cache_bytes == 32*1024**2
         assert self.maximum_memory_bytes == 10*1024**3
         raise RuntimeError('deliberate solve failure')
     monkeypatch.setattr(cold.__bases__[0], 'solve', fail)
     with pytest.raises(RuntimeError, match='deliberate'):
         cold.solve(mat)
-    assert mat.integrated_swan.strength_cache_bytes == 1024**3
+    assert mat.swan_lines.strength_cache_bytes == 1024**3
 
 
 @pytest.mark.parametrize('name', ['hornkohl_calibrated.npz', 'swan-completed.npz'])
 def test_exact_cache_and_eviction(name):
     parent = read_c2_cross_section_table(data_root()/'c2-8states-r15000.npz')
-    base = SpatiallyIntegratedSwan(parent, branches=data_root()/name)
+    base = CellAveragedSwanLines(parent, branches=data_root()/name)
     budget = 2 * (2*len(base.nu)+1) * 8
-    cache = CachedSwan(parent, branches=data_root()/name, strength_cache_bytes=budget)
+    cache = CachedSwanLines(parent, branches=data_root()/name, strength_cache_bytes=budget)
     wave = np.linspace(3800., 6800., 101)
     for t in (4000., 6000., 8000., 6000., 6000.+1e-7):
         for left, right in ((0.,0.), (1.,1.+1e-7), (0.,100.), (100.,0.), (-100.,50.)):
@@ -61,6 +61,6 @@ def test_exact_cache_and_eviction(name):
     for bad in (-1, np.inf, np.nan):
         with pytest.raises(ValueError):
             cache.set_strength_cache_bytes(bad)
-    uncached = CachedSwan(parent, branches=data_root()/name, strength_cache_bytes=0)
+    uncached = CachedSwanLines(parent, branches=data_root()/name, strength_cache_bytes=0)
     np.testing.assert_array_equal(uncached.cell_average(wave,6000.,0.,100.),base.cell_average(wave,6000.,0.,100.))
     assert uncached._thermal_bytes == 0 and not uncached._thermal_cache

@@ -1,11 +1,13 @@
-"""Research-only elimination of ML2 gradient compatibility in the cheap model.
+"""Cheap ML2 energy model with the gradient compatibility eliminated.
 
-Unknowns are the surface log-temperature correction and signed ML2 element
-velocities. Compatibility is solved, not substituted for physical energy.
-Outer evaluations still recompute the actual atmospheric flux from T.
+`inverse_model` is the proposal model of `compute_db`'s ML2 onset proposal
+(`wd_spectra._ml2_onset_proposal`). Its unknowns are the surface
+log-temperature correction and the signed ML2 element velocities; transfer
+and material coefficients are linearized at the anchor, and the ML2
+gradient-velocity compatibility is solved, not substituted for physical
+energy. Outer evaluations still recompute the actual atmospheric flux from T.
 """
 import numpy as np
-from scipy.optimize import least_squares
 from wd_spectra._ml2_auxiliary import ml2_auxiliary_from_gradient, ml2_auxiliary_compatibility
 from wd_spectra.constants import STEFAN_BOLTZMANN
 from .radiative_rates import radiative_rates
@@ -35,18 +37,10 @@ def inverse_model(evaluation):
         y=y0+yscale*z[1:]
         dt=np.full(n,z[0])
         for _ in range(20):
-            exact_material=p.get('diagnostic_material_model')
-            if exact_material is None:
-                a=ad+ad_j@dt
-                b=loss*np.exp(loss_log_j@dt)
-                c=coeff*np.exp(coeff_log_j@dt)
-                responses=(ad_j,b[:,None]*loss_log_j,c[:,None]*coeff_log_j)
-            else:
-                if not hasattr(exact_material,'evaluate'):
-                    raise ValueError('inverse material solve requires exact EOS, not a bounded surrogate')
-                coefficients,full_responses=exact_material.evaluate(dt)
-                a,b,c=(v[1:] for v in coefficients)
-                responses=tuple(v[1:] for v in full_responses)
+            a=ad+ad_j@dt
+            b=loss*np.exp(loss_log_j@dt)
+            c=coeff*np.exp(coeff_log_j@dt)
+            responses=(ad_j,b[:,None]*loss_log_j,c[:,None]*coeff_log_j)
             defect,tangent,dy=ml2_auxiliary_compatibility(gradient+operator@dt,y,
                 (a,b,c),responses,operator,target)
             equations=np.concatenate(([dt[0]-z[0]],defect))
@@ -72,15 +66,3 @@ def inverse_model(evaluation):
         jacobian[:-1]-=energy_j/scale[:,None]-(energy/scale**2)[:,None]*scale_j
         return residual,jacobian,dt,dt_j
     return model
-
-
-def inverse_step(state,evaluation,radius,budget):
-    model=inverse_model(evaluation)
-    result=least_squares(lambda z:model(z)[0],np.zeros_like(state),
-        jac=lambda z:model(z)[1],bounds=(-radius,radius),x_scale='jac',
-        max_nfev=budget,ftol=1e-10,xtol=1e-10,gtol=1e-10)
-    values,_,dt,_=model(result.x)
-    dt*=min(1.,radius/max(np.max(abs(dt)),1e-300))
-    print(f'Inverse ML2 proposal: {result.nfev} evaluations, status={result.status}, '
-          f'model residual={np.max(abs(values)):.6g}, max dlnT={np.max(abs(dt)):.6g}',flush=True)
-    return np.linalg.solve(evaluation.payload['log_temperature_from_state'],dt)

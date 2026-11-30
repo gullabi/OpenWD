@@ -90,8 +90,7 @@ temperature representation the final state uses.
 ## Live callbacks
 
 `maximum_flux_residual_depth_index` gives the depth of the largest flux
-error. `maximum_correction_depth_index` is an older alias of the same value.
-It does **not** give the depth of the largest temperature correction.
+error. It does **not** give the depth of the largest temperature correction.
 
 ## Local energy
 
@@ -156,23 +155,14 @@ check, the helium-family drivers can extend their lower mesh.
 
 ## Preconditioner flux handoff
 
-`solve_adaptive_lte_structure` has the option
-`use_preconditioner_flux_handoff` (default `True`). The convective-gradient
-preconditioner then ends early when two accepted Newton updates balance the
-total flux but not the local energy. The formal-flux phase continues from that
-state. The diagnostics are in `convective_preconditioner_flux_handoff`. The
+When local energy enforcement follows it, the convective-gradient
+preconditioner of `solve_adaptive_lte_structure` ends early once two
+consecutive accepted Newton updates balance the total flux but not the local
+energy. The formal-flux phase continues from that state. The diagnostics are
+in `convective_preconditioner_flux_handoff`; `inactive_reason` says why a
+solve did not use the handoff. The handoff never certifies equilibrium. The
 [archived record](history/preconditioner-handoff-2026-10-09.md) gives the
 evidence.
-
-## Convective trial correction (off by default)
-
-`use_convective_trial_correction=True` changes a trial state whose local ML2
-flux is larger than the stellar flux. The correction uses the frozen local ML2
-coefficients. The solver then computes the EOS, opacity, transfer and
-convective flux again before it accepts the step. The correction is not
-validated where the radiative flux points inward.
-`convective_trial_correction_enabled` and
-`convective_trial_correction_proposals` record its use.
 
 ## ML2 onset proposals (column-mass DB)
 

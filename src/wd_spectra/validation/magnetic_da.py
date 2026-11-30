@@ -707,48 +707,6 @@ def score_dah_weak_field_profiles(
     }
 
 
-def weak_field_profile_arrays(
-    key: str,
-    model_wavelength_angstrom: ArrayLike,
-    model_flux_lambda: ArrayLike,
-    velocities_kms,
-    *,
-    root: str | Path | None = None,
-) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """Coadded observed and model normalized profiles per line, for plots."""
-
-    from .observed import convolve_constant_resolving_power, local_normalize
-
-    model_wave = np.asarray(model_wavelength_angstrom, dtype=np.float64)
-    model_flux = np.asarray(model_flux_lambda, dtype=np.float64)
-    epochs = _weak_epochs(key, root)
-    output = {}
-    for name, center, half, power in DAH_WEAK_LINE_WINDOWS:
-        pieces = []
-        for (wave_obs, flux, inverse_variance), velocity in zip(epochs, velocities_kms):
-            rest = wave_obs / (1.0 + velocity * 1.0e5 / LIGHT_SPEED)
-            selected = (
-                (np.abs(rest - center) <= half)
-                & (inverse_variance > 0.0)
-                & np.isfinite(flux)
-                & (flux > 0.0)
-            )
-            wave, normalized = local_normalize(rest[selected], flux[selected], center - half, center + half)
-            continuum = flux[selected] / normalized
-            pieces.append((wave, normalized, inverse_variance[selected] * continuum**2))
-        lower = max(piece[0][0] for piece in pieces)
-        upper = min(piece[0][-1] for piece in pieces)
-        step = float(np.median(np.concatenate([np.diff(piece[0]) for piece in pieces])))
-        grid = np.arange(lower, upper + 0.25 * step, step)
-        observed = sum(np.interp(grid, w, f) * np.interp(grid, w, q) for w, f, q in pieces) / sum(
-            np.interp(grid, w, q) for w, _, q in pieces
-        )
-        model = convolve_constant_resolving_power(model_wave, model_flux, power, output_wavelength_angstrom=grid)
-        _, model = local_normalize(grid, model, center - half, center + half)
-        output[name] = (grid, observed, model)
-    return output
-
-
 __all__ = [
     "DAHObservation",
     "DAHWeakFieldTarget",
@@ -756,7 +714,6 @@ __all__ = [
     "DAH_WEAK_FIELD_TARGETS",
     "DAH_WEAK_LINE_WINDOWS",
     "score_dah_weak_field_profiles",
-    "weak_field_profile_arrays",
     "DAHValidationTarget",
     "DAH_VALIDATION_BY_KEY",
     "DAH_VALIDATION_TARGETS",

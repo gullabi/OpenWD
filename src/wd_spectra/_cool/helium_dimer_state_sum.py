@@ -34,7 +34,7 @@ class DimerBoundStates:
     def equilibrium(self, temperature):
         t=np.asarray(temperature,float)
         if np.any(~np.isfinite(t)) or np.any(t < self.minimum_temperature) or np.any(t > self.maximum_temperature):
-            raise ValueError('rovibrational chemical experiment outside tested T domain')
+            raise ValueError('rovibrational state sum outside its tested T domain')
         # Electronic doublet degeneracy cancels against atomic He+ doublet.
         energies=self.energy_ev
         log_weights=np.log(2*self.rotational_quantum_number+1)-energies/(KB_EV*t[...,None])
@@ -48,7 +48,7 @@ class DimerBoundStates:
 def calculate_bound_states(points=16383, extent=40.):
     """Dirichlet radial FD Hamiltonian; verify by grid and box refinement."""
     if points < 1000 or extent < 15.:
-        raise ValueError('radial domain/resolution too small for this experiment')
+        raise ValueError('radial domain or resolution too small for converged bound levels')
     lower=.4
     dr=(extent-lower)/(points+1)
     r=lower+np.arange(1,points+1)*dr

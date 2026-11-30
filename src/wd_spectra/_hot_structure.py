@@ -1,7 +1,8 @@
-"""Simultaneous hot H/He equations for the shared nonlinear driver.
+"""Simultaneous hot H/He NLTE equations for the shared nonlinear driver.
 
-Temperature and independent population ratios are simultaneous unknowns.
-This module is a research candidate until cold and observed checks qualify it.
+Temperature and the independent H/He population ratios are simultaneous
+unknowns of the DO/DAO atmosphere solve; see
+:func:`wd_spectra.hot_nlte.solve_hot_nlte_atmosphere`.
 """
 from dataclasses import replace
 import logging
@@ -9,7 +10,7 @@ import time
 import numpy as np
 from .hot_nlte import (population_arrays, with_departures, population_status,
     transfer_field, HotAtmosphereResult)
-from .nlte_core import _FixedTransferCache, NLTETransferCoefficients, NonphysicalPopulationError
+from .nlte_core import _FixedTransferCache, NonphysicalPopulationError
 from .nlte import _profile_averaged_mean_intensity_nu
 from . import helium_nlte as he, multilevel_nlte as hydrogen
 from .nonlinear import NonlinearEvaluation, NonlinearProposal, RecoverableEvaluationError, solve_trust_region_newton, nonlinear_result_metadata
@@ -28,7 +29,7 @@ from ._hot_rates import (PreparedHeliumRates, PreparedLineAverages,
 LOGGER = logging.getLogger(__name__)
 
 # Fresh full-NLTE solves allowed from a rejected bracketed thermal-branch
-# switch (see _hot_recovery.RejectedDirectionFallback). Each one is a new
+# switch (see _hot_recovery.RejectedDirectionRecovery). Each one is a new
 # initial state sharing the stage's iteration budget.
 _MAXIMUM_THERMAL_BRANCH_RESTARTS = 3
 
@@ -55,8 +56,7 @@ def _least_squares(matrix, rhs, *, rcond):
 class HotEquations:
     population_scale = .1
 
-    def __init__(self, seed, model, structure_wave, *, fixed_temperature=False, nlte_fraction=1.,
-                 reuse_accepted_state=True):
+    def __init__(self, seed, model, structure_wave, *, fixed_temperature=False, nlte_fraction=1.):
         self.seed, self.model = seed, model
         structure_wave=np.asarray(structure_wave,dtype=float)
         if (structure_wave.ndim != 1 or len(structure_wave)<2 or
@@ -93,7 +93,6 @@ class HotEquations:
         self.jacobian_evaluation = None
         self.rate_cache = None
         self.profile_cache = None
-        self.reuse_accepted_state = reuse_accepted_state
         self.last_physics = None
         self.linear_solver_drivers = set()
 
@@ -244,9 +243,8 @@ class HotEquations:
         # replace atomic caches without replacing the canonical anchor.
         if canonical:
             self.last_key, self.last_evaluation = key, evaluation
-            self.last_physics = ((key, (a,ref,groups,cache), c, source, field, candidate,
-                                  self.rate_cache.last_rate_matrix)
-                                 if self.reuse_accepted_state else None)
+            self.last_physics = (key, (a,ref,groups,cache), c, source, field, candidate,
+                                 self.rate_cache.last_rate_matrix)
         return evaluation
 
     def evaluate(self,x,jacobian):
@@ -259,7 +257,7 @@ class HotEquations:
         step = 1e-5
         nt = 0 if self.fixed_temperature else self.nd
         t = np.log(self.seed.temperature) if self.fixed_temperature else x[:nt]
-        anchor = (self.last_physics if self.reuse_accepted_state and self.last_physics is not None
+        anchor = (self.last_physics if self.last_physics is not None
                   and self.last_physics[0] == x.tobytes() else None)
         a, reference, groups, cache = self.prepare(t) if anchor is None else anchor[1]
         self.prepared={t.tobytes():(a,reference,groups,cache)}
@@ -455,15 +453,15 @@ def solve(seed,model,wave,*,maximum_iterations=60,iteration_callback=None,popula
         proposal_builder = direction
         if nlte_fraction in (0., 1.) and not fixed_temperature:
             from ._hot_recovery import (CoupledBracketedThermalPopulationCorrection,
-                                        PlanckBracketedThermalCorrection)
-            from ._hot_recovery_fresh import FreshTangentFallback
+                                        PlanckBracketedThermalCorrection,
+                                        RejectedDirectionRecovery)
             # The Planck stage has temperatures only; it gets the thermal root
             # bracket without population restoration. Intermediate continuation
             # stages keep the plain Newton driver.
             proposals = (CoupledBracketedThermalPopulationCorrection if nlte_fraction == 1. else
                          PlanckBracketedThermalCorrection)(
                 evaluate, direction, temperature_tolerance, equations)
-            recovery = FreshTangentFallback(proposals, equations, branch_restart=(
+            recovery = RejectedDirectionRecovery(proposals, equations, branch_restart=(
                 nlte_fraction == 1. and len(branch_restarts) < _MAXIMUM_THERMAL_BRANCH_RESTARTS
                 and iteration_offset < maximum_iterations - 1))
             recoveries.append((recovery, proposals))
@@ -481,7 +479,7 @@ def solve(seed,model,wave,*,maximum_iterations=60,iteration_callback=None,popula
                 **recovery_hooks)
         except ThermalBranchRestart as switch:
             # A fresh solve from a genuine thermal root of the switched layer:
-            # an initial state, not an accepted step (see RejectedDirectionFallback).
+            # an initial state, not an accepted step (see RejectedDirectionRecovery).
             # The interrupted iteration counts against the stage budget, which
             # always leaves at least one iteration for the restarted solve.
             iteration_offset += segment_iterations

@@ -4,7 +4,10 @@ Write a row as Q*u + A*(u-u_prev) + C*(u-u_next) = b, with A,C
 diagonal. Eliminate using G=Q+A*solve(P_prev,G_prev), P=C+G instead
 of subtracting A*solve(P_prev,C_prev) from A+C+Q. Back substitution
 also retains intensity increments instead of differencing nearly equal u.
-Used by an explicitly selected final flux-polishing phase.
+The structure solver uses it for the precision-polish and local-energy
+phases, and whenever the ordinary elimination fails the independent
+scattering-source check; spectrum synthesis and the dense-helium solvers
+also use it.
 """
 from __future__ import annotations
 

@@ -12,8 +12,8 @@ from numpy.typing import ArrayLike
 from ..atmosphere import Atmosphere
 from ..d6 import (
     D6_STOUT_MAXIMUM_CHARGE,
-    D6_TLUSTY_RAP_FILES,
-    D6_TLUSTY_TOPBASE_FILES,
+    TLUSTY_RAP_FILES,
+    TLUSTY_TOPBASE_FILES,
     SDSS_J1637_EFFECTIVE_TEMPERATURE,
     SDSS_J1637_LOGG,
     SDSS_J1637_LOG_NUMBER_ABUNDANCE,
@@ -130,8 +130,8 @@ def _atomic_inputs(data: ModelData, elements: tuple[str, ...]):
     tlusty = {
         filename: (element, charge)
         for filename, (_, _, element, charge) in {
-            **D6_TLUSTY_TOPBASE_FILES,
-            **D6_TLUSTY_RAP_FILES,
+            **TLUSTY_TOPBASE_FILES,
+            **TLUSTY_RAP_FILES,
         }.items()
         if element in elements
     }

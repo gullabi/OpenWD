@@ -62,8 +62,6 @@ try:  # The package remains usable without a compiler.
     from . import _rt
 except ImportError:  # pragma: no cover - exercised by source-only installs
     _rt = None
-# Extensions built before the depth-major metal-profile interface lack this flag.
-_METAL_PROFILE_DEPTH_MAJOR = bool(getattr(_rt, "METAL_PROFILE_DEPTH_MAJOR", 0))
 
 
 FloatArray = NDArray[np.float64]
@@ -410,22 +408,6 @@ def _accumulate_metal_line_profiles(
         if _rt is None
         else getattr(_rt, "accumulate_metal_line_profiles", None)
     )
-    if compiled is not None and depth_major and not _METAL_PROFILE_DEPTH_MAJOR:
-        # A compiled extension built before the depth-major interface: use it
-        # through contiguous (wavelength, depth) copies of the outputs.
-        wave_absorption = np.ascontiguousarray(absorption.T)
-        wave_emissivity = np.ascontiguousarray(emissivity.T)
-        _accumulate_metal_line_profiles(
-            wavelength, planck, center, integrated_strength, gaussian_sigma,
-            lorentz_hwhm, minimum_half_window, static_frequency_scale,
-            static_amplitude, population_scale,
-            lower_departure, upper_departure, exponential,
-            wave_absorption, wave_emissivity, retain_inverted_emissivity,
-            static_pattern=static_pattern,
-        )
-        absorption[...] = wave_absorption.T
-        emissivity[...] = wave_emissivity.T
-        return
     if compiled is None:
         if depth_major:
             absorption, emissivity = absorption.T, emissivity.T
@@ -500,7 +482,7 @@ def _accumulate_metal_line_profiles(
         absorption,
         emissivity,
         bool(retain_inverted_emissivity),
-        # Only depth-major-capable extensions accept the trailing flag.
+        # The optional trailing flag selects the depth-major output layout.
         *(
             pattern_arguments if pattern_arguments
             else ((True,) if depth_major else ())
@@ -642,7 +624,6 @@ def _profile_weighted_line_field_means(
     if not 0.0 <= block_tolerance < 1.0:
         raise ValueError("block_tolerance must be in [0, 1)")
     compiled = None if _rt is None else getattr(_rt, "metal_line_profile_means", None)
-    legacy = None if _rt is None else getattr(_rt, "metal_line_mean_intensity", None)
     if compiled is not None:
         wavelength = np.ascontiguousarray(wavelength, dtype=np.float64)
         fields = tuple(np.ascontiguousarray(field, dtype=np.float64) for field in fields)
@@ -656,19 +637,9 @@ def _profile_weighted_line_field_means(
         means = []
         for first in range(0, len(fields), 2):
             pair = fields[first:first + 2]
-            if legacy is None:
-                mean_j, mean_l = _profile_weighted_line_means_python(
-                    wavelength, pair[0], pair[1] if len(pair) > 1 else None,
-                    center, gaussian_sigma, lorentz_hwhm)
-            else:
-                pair = tuple(np.ascontiguousarray(field, dtype=np.float64) for field in pair)
-                mean_j = np.empty_like(np.asarray(gaussian_sigma, dtype=np.float64))
-                mean_l = np.empty_like(mean_j)
-                legacy(np.ascontiguousarray(wavelength, dtype=np.float64), pair[0],
-                       pair[-1], np.ascontiguousarray(center, dtype=np.float64),
-                       np.ascontiguousarray(gaussian_sigma, dtype=np.float64),
-                       np.ascontiguousarray(lorentz_hwhm, dtype=np.float64),
-                       mean_j, mean_l, len(pair) > 1)
+            mean_j, mean_l = _profile_weighted_line_means_python(
+                wavelength, pair[0], pair[1] if len(pair) > 1 else None,
+                center, gaussian_sigma, lorentz_hwhm)
             means.extend([mean_j, mean_l][:len(pair)])
 
     static_inputs = (
@@ -1046,38 +1017,6 @@ def _tlusty_van_regemorter_gbar(u: float, minimum: float = 0.25) -> float:
         )
         exponential_integral = np.exp(-value) * numerator / denominator / value
     return max(minimum, 0.276 * np.exp(value) * exponential_integral)
-
-
-TLUSTY_CIII_ATOM_URL = (
-    "https://tlusty.oca.eu/tlusty/Tlusty2002/database/atom/c3.dat"
-)
-TLUSTY_CIII_ATOM_SHA256 = (
-    "6e8e9517c3d2f5d5e25a2200d53a302f43451d8cc2a6f947113d8a6863f1395e"
-)
-TLUSTY_CIV_ATOM_URL = (
-    "https://tlusty.oca.eu/tlusty/Tlusty2002/database/atom/c4_35+2lev.dat"
-)
-TLUSTY_CIV_ATOM_SHA256 = (
-    "024b8335b3d416f8d079afa15d6935597e9b786ae4738f2d0a2991c9a1554979"
-)
-TLUSTY_OV_ATOM_URL = (
-    "https://tlusty.oca.eu/tlusty/Tlusty2002/database/atom/o5.dat"
-)
-TLUSTY_OV_ATOM_SHA256 = (
-    "bda1ff41b35833dcfd55d470a6d6d3399800eb620d32bf80629ce4126b88cb6a"
-)
-TLUSTY_OVI_ATOM_URL = (
-    "https://tlusty.oca.eu/tlusty/Tlusty2002/database/atom/o6.dat"
-)
-TLUSTY_OVI_ATOM_SHA256 = (
-    "3c955a831b2e260ed465a01584aefe1526ebe3b49b0bfd61ddd0f3dd16c6d8e8"
-)
-TLUSTY_OIV_ATOM_URL = (
-    "https://tlusty.oca.eu/tlusty/Tlusty2002/database/atom/o4.dat"
-)
-TLUSTY_OIV_ATOM_SHA256 = (
-    "c2b6304ffafc1ddf0a736b47d27928d20121be3a3f5021d406998d69e6cda616"
-)
 
 
 def _term_spin_multiplicity(label: str | None) -> int | None:
@@ -1749,247 +1688,6 @@ def read_sirocco_topbase_photoionization_data(
         source=(
             "SIROCCO level-resolved TOPbase photoionization data: "
             f"{photo_source.name}{collision_source}"
-        ),
-        threshold_cross_section_includes_gbar=False,
-    )
-
-
-def read_norad_oxygen_vi_photoionization_data(
-    energy_path: str | Path,
-    partial_photoionization_path: str | Path,
-    population_ion: AtomicIon,
-    *,
-    line_collision_data: TlustyPhotoionizationThresholdData | None = None,
-) -> TlustyPhotoionizationThresholdData:
-    """Read Nahar's level-specific LS O VI photoionization cross sections.
-
-    NORAD's ``o6.ptpx.ls`` file contains partial cross sections leaving the
-    O VII core in its ground state.  That is the correct channel for the
-    one-parent O VI population atom; using the published *total* cross
-    section would silently assign excited-core ionization to the O VII
-    ground level.  The external level energies are used only to identify
-    ``n,l`` and define ``nu/nu_threshold``.  Each table is then rebased onto
-    the corresponding TMAD threshold, preserving the atmosphere model's
-    internally consistent level energies.
-    """
-
-    if population_ion.element != "O" or population_ion.charge != 5:
-        raise ValueError("NORAD O VI data require an O +5 population ion")
-    if population_ion.ionization_energy_ev is None:
-        raise ValueError("the population ion has no O VI ionization energy")
-
-    def integer_fields(line: str, count: int) -> tuple[int, ...] | None:
-        fields = line.split()
-        if len(fields) != count:
-            return None
-        try:
-            return tuple(int(value) for value in fields)
-        except ValueError:
-            return None
-
-    energy_lines = Path(energy_path).read_text(encoding="ascii").splitlines()
-    try:
-        cursor = next(
-            index
-            for index, line in enumerate(energy_lines)
-            if integer_fields(line, 3) == (8, 2, 0)
-            or line.split() == ["8", "2", "E"]
-        ) + 1
-    except StopIteration as error:
-        raise ValueError(f"{energy_path} is not a NORAD O VI LS energy file") from error
-
-    state_by_symmetry: dict[tuple[int, int, int, int], tuple[int, int]] = {}
-    while cursor < len(energy_lines):
-        symmetry = integer_fields(energy_lines[cursor], 4)
-        cursor += 1
-        if symmetry is None:
-            continue
-        multiplicity, angular_momentum, parity, state_count = symmetry
-        if symmetry == (0, 0, 0, 0):
-            break
-        if state_count < 0 or cursor >= len(energy_lines):
-            raise ValueError(f"malformed NORAD O VI symmetry in {energy_path}")
-        # The next record identifies the target/core state for this symmetry.
-        cursor += 1
-        for _ in range(state_count):
-            if cursor >= len(energy_lines):
-                raise ValueError(f"truncated NORAD O VI energy file {energy_path}")
-            fields = energy_lines[cursor].split()
-            cursor += 1
-            if len(fields) != 6:
-                raise ValueError(
-                    f"malformed NORAD O VI energy record in {energy_path}: "
-                    + " ".join(fields)
-                )
-            try:
-                state_index = int(fields[0])
-                core_index = int(fields[2])
-                principal_quantum_number = int(fields[3])
-                orbital_angular_momentum = int(fields[4])
-                energy_rydberg = float(fields[5])
-            except ValueError as error:
-                raise ValueError(
-                    f"malformed NORAD O VI energy record in {energy_path}: "
-                    + " ".join(fields)
-                ) from error
-            if fields[1].upper() == "T" and core_index == 1 and energy_rydberg < 0.0:
-                state_by_symmetry[(
-                    multiplicity,
-                    angular_momentum,
-                    parity,
-                    state_index,
-                )] = (principal_quantum_number, orbital_angular_momentum)
-
-    photo_lines = Path(partial_photoionization_path).read_text(
-        encoding="ascii"
-    ).splitlines()
-    try:
-        cursor = next(
-            index
-            for index, line in enumerate(photo_lines)
-            if line.split() == ["8", "2", "P"]
-        ) + 1
-    except StopIteration as error:
-        raise ValueError(
-            f"{partial_photoionization_path} is not a NORAD O VI LS "
-            "photoionization file"
-        ) from error
-
-    sections: dict[tuple[int, int], tuple[float, FloatArray, FloatArray]] = {}
-    while cursor < len(photo_lines):
-        header = integer_fields(photo_lines[cursor], 4)
-        cursor += 1
-        if header is None:
-            continue
-        if header == (0, 0, 0, 0):
-            break
-        if cursor + 1 >= len(photo_lines):
-            raise ValueError(
-                f"truncated NORAD O VI section in {partial_photoionization_path}"
-            )
-        counts = photo_lines[cursor].split()
-        cursor += 1
-        if len(counts) != 3:
-            raise ValueError(
-                f"malformed NORAD O VI point count in "
-                f"{partial_photoionization_path}"
-            )
-        point_count = int(counts[1])
-        binding_fields = photo_lines[cursor].split()
-        cursor += 1
-        if len(binding_fields) != 2:
-            raise ValueError(
-                f"malformed NORAD O VI binding energy in "
-                f"{partial_photoionization_path}"
-            )
-        binding_rydberg = float(binding_fields[0])
-        energy = np.empty(point_count, dtype=np.float64)
-        cross_section = np.empty(point_count, dtype=np.float64)
-        for point_index in range(point_count):
-            if cursor >= len(photo_lines):
-                raise ValueError(
-                    f"truncated NORAD O VI cross section in "
-                    f"{partial_photoionization_path}"
-                )
-            fields = photo_lines[cursor].split()
-            cursor += 1
-            if len(fields) != 2:
-                raise ValueError(
-                    f"malformed NORAD O VI cross-section point in "
-                    f"{partial_photoionization_path}"
-                )
-            energy[point_index], cross_section[point_index] = map(float, fields)
-        state = state_by_symmetry.get(header)
-        if state is None:
-            continue
-        valid = (
-            np.isfinite(energy)
-            & np.isfinite(cross_section)
-            & (energy >= binding_rydberg)
-            & (cross_section > 0.0)
-        )
-        energy = energy[valid]
-        cross_section = cross_section[valid]
-        if (
-            binding_rydberg <= 0.0
-            or energy.size < 2
-            or np.any(np.diff(energy) <= 0.0)
-        ):
-            raise ValueError(
-                f"invalid NORAD O VI section {header} in "
-                f"{partial_photoionization_path}"
-            )
-        sections[state] = (binding_rydberg, energy, cross_section)
-
-    thresholds: list[float] = []
-    weights: list[float] = []
-    labels: list[str] = []
-    sigma0: list[float] = []
-    frequency_fits: list[FloatArray] = []
-    cross_section_fits: list[FloatArray] = []
-    for level in population_ion.levels:
-        n = _term_principal_quantum_number(level.label)
-        orbital = _term_orbital_letter(level.label)
-        if n is None or orbital is None:
-            continue
-        angular_momentum = _RYDBERG_LABEL_ANGULAR_MOMENTUM.get(orbital.upper())
-        if angular_momentum is None or (n, angular_momentum) not in sections:
-            continue
-        binding_rydberg, energy, cross_section_megabar = sections[(
-            n, angular_momentum
-        )]
-        model_threshold_ev = (
-            float(population_ion.ionization_energy_ev)
-            - level.energy_wavenumber * PLANCK * LIGHT_SPEED / EV_TO_ERG
-        )
-        if model_threshold_ev <= 0.0:
-            continue
-        log_ratio = np.log10(energy / binding_rydberg)
-        log_sigma = np.log10(cross_section_megabar)
-        if log_ratio[0] > 0.0:
-            # NORAD sections begin with a positive sample at their bound-state
-            # threshold.  Preserve that left boundary explicitly if the two
-            # independently printed energies differ by rounding.
-            log_ratio = np.concatenate((np.asarray((0.0,)), log_ratio))
-            log_sigma = np.concatenate((
-                np.asarray((log_sigma[0],)), log_sigma
-            ))
-        thresholds.append(model_threshold_ev * EV_TO_ERG / PLANCK)
-        weights.append(float(level.statistical_weight))
-        labels.append(level.label)
-        sigma0.append(float(1.0e-18 * 10.0 ** np.interp(0.0, log_ratio, log_sigma)))
-        frequency_fits.append(np.ascontiguousarray(log_ratio))
-        cross_section_fits.append(np.ascontiguousarray(log_sigma))
-
-    if not thresholds:
-        raise ValueError(
-            f"no NORAD O VI sections match {population_ion.source}"
-        )
-    return TlustyPhotoionizationThresholdData(
-        threshold_frequency_hz=np.asarray(thresholds, dtype=np.float64),
-        statistical_weight=np.asarray(weights, dtype=np.float64),
-        level_label=tuple(labels),
-        threshold_cross_section_cm2=np.asarray(sigma0, dtype=np.float64),
-        log_frequency_ratio=tuple(frequency_fits),
-        log_cross_section_megabar=tuple(cross_section_fits),
-        photoionization_formula=tuple(0 for _ in thresholds),
-        photoionization_parameters=tuple(None for _ in thresholds),
-        line_wavelength_vacuum_angstrom=(
-            np.asarray((), dtype=np.float64)
-            if line_collision_data is None
-            else np.ascontiguousarray(
-                line_collision_data.line_wavelength_vacuum_angstrom
-            )
-        ),
-        line_collision_gbar=(
-            np.asarray((), dtype=np.float64)
-            if line_collision_data is None
-            else np.ascontiguousarray(line_collision_data.line_collision_gbar)
-        ),
-        source=(
-            "NORAD/Nahar level-specific O VI partial photoionization to "
-            "O VII ground: "
-            f"{Path(partial_photoionization_path).name}"
         ),
         threshold_cross_section_includes_gbar=False,
     )
@@ -2850,12 +2548,7 @@ def read_tmad_structure_model_atom(
     path: str | Path,
     formal_atomic_database: AtomicDatabase,
     *,
-    promote_lte_levels_per_charge: Mapping[int, int] | None = None,
-    promote_lte_level_labels: Iterable[str] | None = None,
     target_nlte_levels_per_charge: Mapping[int, int] | None = None,
-    diagnostic_allow_rdi_level_promotion: bool = False,
-    allow_unmapped_nlte_terms: bool = False,
-    infer_lte_collisions_from_cbb: bool = True,
 ) -> TmadStructureModelAtom:
     """Read a TMAD atmosphere atom and map its terms onto Stout levels.
 
@@ -2863,22 +2556,16 @@ def read_tmad_structure_model_atom(
     solution uses split levels and observed wavelengths.  This reader keeps
     the compact TMAD rate-equation atom and constructs a statistical-weight
     preserving energy match to the Stout fine levels used by the local formal
-    solution.  Individual LTE terms may be promoted by their fixed-width
-    TMAD labels when a strategic line lies far down the energy-ordered LTE
-    reservoir.  It supports the public C III--V and O III--VII TMAD files.
-    ``diagnostic_allow_rdi_level_promotion`` exists solely to reproduce an
-    older, physically inconsistent local checkpoint in controlled A/B tests;
-    production callers must leave it false.  ``allow_unmapped_nlte_terms``
-    supports a larger population atom than the independently supplied formal
-    synthesis atom: such terms remain in the rate/cascade network but cannot
-    donate departure coefficients to formal lines.  It is false by default so
-    that an accidental mismatch in a core atmosphere atom remains an error.
-    Public TMAD downloads are pre-``ATOMS2`` input atoms.  Their ``CBB``
-    blocks can contain a transition whose endpoint is subsequently classified
-    as an LTE reservoir level; by default such a record is retained as the
-    corresponding ``CBX`` rate.  Set ``infer_lte_collisions_from_cbb=False``
-    only for an already processed atom whose separate ``CBX`` block is
-    authoritative.
+    solution.  It supports the public C III--V and O III--VII TMAD files.
+    ``target_nlte_levels_per_charge`` sets the number of explicit terms per
+    ion: excess terms return to the LTE reservoir and missing ones are
+    promoted from it in file order.  A promoted term without a formal
+    fine-structure counterpart stays in the rate/cascade network but does
+    not donate a departure coefficient to formal lines; every original NLTE
+    term must map.  Public TMAD downloads are pre-``ATOMS2`` input atoms.
+    Their ``CBB`` blocks can contain a transition whose endpoint is
+    subsequently classified as an LTE reservoir level; such a record is
+    retained as the corresponding ``CBX`` rate.
     """
 
     source_path = Path(path)
@@ -2952,10 +2639,9 @@ def read_tmad_structure_model_atom(
     # RDI upper endpoints are doubly excited autoionizing states.  TMAP keeps
     # them in LTE with the recombining ion and eliminates them from the rate
     # equations (Werner et al. 2003, Sect. 3.2).  They must therefore never be
-    # promoted by the generic "first N LTE levels" convenience used to mimic
-    # a historical large line-formation atom.  Some public records reuse an
-    # LTE level label for the eliminated endpoint, which is why the explicit
-    # RDI declaration, rather than an energy heuristic, owns this decision.
+    # promoted to explicit levels.  Some public records reuse an LTE level
+    # label for the eliminated endpoint, which is why the explicit RDI
+    # declaration, rather than an energy heuristic, owns this decision.
     autoionizing_lte_keys: set[str] = set()
     radiative_dielectronic_records: list[
         TmadRadiativeDielectronicRecord
@@ -2998,14 +2684,6 @@ def read_tmad_structure_model_atom(
             if upper_key in raw_lte_levels:
                 autoionizing_lte_keys.add(upper_key)
 
-    if (
-        promote_lte_levels_per_charge is not None
-        and target_nlte_levels_per_charge is not None
-    ):
-        raise ValueError(
-            "specify either promoted or target TMAD NLTE level counts, not both"
-        )
-
     # TMAP's fixed-structure line-formation step changes the number of terms
     # in selected ions while retaining one population per unsplit LS term.
     # The public atoms are energy ordered within each ion.  Exact target
@@ -3047,10 +2725,7 @@ def read_tmad_structure_model_atom(
                 candidates = [
                     key
                     for key in ordered_lte_keys.get(charge, [])
-                    if (
-                        diagnostic_allow_rdi_level_promotion
-                        or key not in autoionizing_lte_keys
-                    )
+                    if key not in autoionizing_lte_keys
                 ]
                 if needed > len(candidates):
                     raise ValueError(
@@ -3077,60 +2752,6 @@ def read_tmad_structure_model_atom(
                     key for key in ordered_lte_keys.get(charge, [])
                     if key not in promoted
                 ]
-    if promote_lte_levels_per_charge is not None:
-        for charge_value, count_value in promote_lte_levels_per_charge.items():
-            charge = int(charge_value)
-            count = int(count_value)
-            if count < 0:
-                raise ValueError("promoted TMAD LTE level counts must be non-negative")
-            candidates = [
-                key
-                for key in ordered_lte_keys.get(charge, ())
-                if (
-                    diagnostic_allow_rdi_level_promotion
-                    or key not in autoionizing_lte_keys
-                )
-            ]
-            for key in candidates[:count]:
-                level_charge, parent, threshold_frequency, statistical_weight = (
-                    raw_lte_levels[key]
-                )
-                raw_levels[key] = (
-                    level_charge, threshold_frequency, statistical_weight
-                )
-                raw_continuum_parent[key] = parent
-                ordered_keys.setdefault(level_charge, []).append(key)
-                promoted_lte_keys.add(key)
-    if promote_lte_level_labels is not None:
-        requested_labels = tuple(
-            str(label).strip() for label in promote_lte_level_labels
-        )
-        if len(set(requested_labels)) != len(requested_labels):
-            raise ValueError("targeted TMAD LTE level labels must be unique")
-        for key in requested_labels:
-            if key not in raw_lte_levels:
-                raise ValueError(
-                    f"TMAD atom has no LTE level with label {key!r}"
-                )
-            if key in promoted_lte_keys:
-                continue
-            if (
-                key in autoionizing_lte_keys
-                and not diagnostic_allow_rdi_level_promotion
-            ):
-                raise ValueError(
-                    f"TMAD level {key!r} is an RDI autoionizing state and "
-                    "must remain LTE"
-                )
-            level_charge, parent, threshold_frequency, statistical_weight = (
-                raw_lte_levels[key]
-            )
-            raw_levels[key] = (
-                level_charge, threshold_frequency, statistical_weight
-            )
-            raw_continuum_parent[key] = parent
-            ordered_keys.setdefault(level_charge, []).append(key)
-            promoted_lte_keys.add(key)
     if promoted_lte_keys:
         ordered_lte_keys = {
             charge: [key for key in keys if key not in promoted_lte_keys]
@@ -3404,13 +3025,9 @@ def read_tmad_structure_model_atom(
                 lte_statistical_weight=lte_statistical_weight,
                 lte_level_label=lte_key,
                 transition=transition,
-                collision_record=(
-                    raw_lte_collision_data.get((lower_key, upper_key))
-                    if not infer_lte_collisions_from_cbb
-                    else raw_lte_collision_data.get(
-                        (lower_key, upper_key),
-                        raw_collision_data.get((lower_key, upper_key)),
-                    )
+                collision_record=raw_lte_collision_data.get(
+                    (lower_key, upper_key),
+                    raw_collision_data.get((lower_key, upper_key)),
                 ),
             ))
 
@@ -3599,7 +3216,7 @@ def read_tmad_structure_model_atom(
                 # network; it simply cannot provide a departure coefficient
                 # to the formal line list.  Core atmosphere terms, by
                 # contrast, must always have a valid mapping.
-                if term.label in promoted_lte_keys or allow_unmapped_nlte_terms:
+                if term.label in promoted_lte_keys:
                     continue
                 raise ValueError(
                     f"cannot map TMAD term {term.label!r} onto {symbol} {charge:+d}"
@@ -3617,7 +3234,7 @@ def read_tmad_structure_model_atom(
                 # unmapped also allows later securely matched terms (for
                 # example O IV 6d after the absent/mismatched 6p term) to be
                 # promoted.  Core structure-atom terms must still map.
-                if term.label in promoted_lte_keys or allow_unmapped_nlte_terms:
+                if term.label in promoted_lte_keys:
                     continue
                 raise ValueError(
                     f"TMAD term {term.label!r} differs from formal levels by {error:g} cm-1"

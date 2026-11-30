@@ -27,7 +27,7 @@ guide).
 | `wd_spectra.hot_trace_metals.synthesize_dao_trace_metals` | Uses a `compute_dao` result as the host |
 | `wd_spectra.light_metal_nlte` | Rates, line-profile means and Kramers continua |
 | `research/hot_daz_g191b2b.py` | G191-B2B: DAO host cold start, then nine metals from LTE |
-| `research/explore_hot_composition.py` | Atom-size and composition experiments |
+| `research/g191b2b_composition_screen.py` | G191-B2B atom-size and composition screens |
 | `research/hot_metal_structure.py` | Exploratory relaxation of the host temperature with metal opacity |
 | `tests/test_trace_metal_speedups.py` | Equivalence tests for the speed features |
 | `tests/test_hot_daz_g191b2b_canary.py` | 40-depth G191-B2B canary (about 2.7 h on one thread) |
@@ -58,14 +58,16 @@ can stall after the spectrum has converged.
 | `accelerated_lambda` | `False` | Diagonal approximate lambda operator, weighted by each line's share of the line-centre extinction. Changes the path, not the solution. |
 | `mali_overlap_velocity` | `None` | Withholds the operator from lines within this velocity (km/s) of a line of another element. |
 | `mali_overlap_mode` | `"exclude"` | `"subordinate"` withholds the operator only from the weaker line of an overlapping pair. |
-| `acceleration_scope` | `"tested"` | Levels that can reject an Anderson step: only the levels that the population test counts. |
 | `total_recombination` | `None` | Total recombination coefficients. The excess over the explicit atom is added with its LTE inverse. |
 | `profile_block_tolerance` | `1e-4` | Block quadrature of line-profile means where the profile is linear to this tolerance. Emergent spectra use the exact quadrature. |
 | `opacity_check_gate` | `3.0` | Computes the undamped residual only when the iterate change is below this multiple of the tolerance. |
 
 From LTE, the solver accepts the first statistical-equilibrium solution in
-full. If the Anderson step is rejected, falling populations move halfway in
-log and rising populations move halfway linearly.
+full. Only the levels that the population test counts can reject an Anderson
+step; an Anderson step that moves these levels by more than a factor e is
+shortened to that length. If the Anderson step is rejected, falling
+populations move halfway in log and rising populations move halfway
+linearly.
 
 ## Speed features
 

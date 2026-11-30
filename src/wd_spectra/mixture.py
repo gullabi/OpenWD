@@ -38,8 +38,9 @@ def hydrogen_helium_continuum_mass_absorption_coefficient(
     """Return the summed atomic H/He continuum in cm2 g-1.
 
     Electron scattering is evaluated once using the shared electron density.
-    Molecular H/He opacity is intentionally outside this warm-atmosphere
-    milestone.
+    ``molecular_h_he`` (the molecular H/He chemistry) supplies the hydrogen
+    opacity of molecular atmospheres, including H2 and the collision-induced
+    absorption; otherwise the atomic hydrogen continuum is used.
     """
 
     if atmosphere.hydrogen_lte_state is None or atmosphere.helium_lte_state is None:

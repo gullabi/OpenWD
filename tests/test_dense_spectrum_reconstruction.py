@@ -58,8 +58,8 @@ def test_dense_synthesis_accepts_the_saved_roundoff_row(monkeypatch):
 
     arrays, mass, angles = fixture()
     atmosphere = Atmosphere(mass, np.full(mass.size, 5000.), {
-        'experimental_dense_helium': True,
-        'experimental_mass_conservative_transfer': True,
+        'dense_helium': True,
+        'transfer_discretization': 'column-mass',
     })
     result = Result(atmosphere, Spectrum(np.array([102.03570935337449]),
                                        np.zeros(1), {}), {})
@@ -69,11 +69,11 @@ def test_dense_synthesis_accepts_the_saved_roundoff_row(monkeypatch):
                         lambda mass, extinction: arrays['tau'])
     monkeypatch.setattr(synthesis, 'planck_lambda_angstrom',
                         lambda wave, temperature: arrays['planck'])
-    output = synthesis.direct_result(result, angles, mass_conservative=True)
+    output = synthesis.direct_result(result, angles)
     assert np.all(np.isfinite(output.spectrum.surface_flux_lambda))
     assert np.all(output.spectrum.surface_flux_lambda >= 0)
     assert np.all(np.isfinite(output.spectrum.continuum_flux_lambda))
-    assert output.spectrum.metadata['experimental_positive_intensity_reconstruction'] is True
-    assert output.spectrum.metadata['experimental_spectrum_radiation_scale_source_error'] < 1e-10
+    assert output.spectrum.metadata['positive_intensity_reconstruction'] is True
+    assert output.spectrum.metadata['spectrum_radiation_scale_source_error'] < 1e-10
     np.testing.assert_array_equal(output.atmosphere.temperature, atmosphere.temperature)
     np.testing.assert_array_equal(output.atmosphere.column_mass, atmosphere.column_mass)

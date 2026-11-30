@@ -125,16 +125,6 @@ def rejected_direction_secant(trace, anchor):
     return direction / length, derivative / length
 
 
-def _population_response_probe_limit(fraction, certification_stage=None):
-    """Bound provisional work while resolving late-continuation curvature."""
-    if certification_stage is None:
-        certification_stage = fraction == 1.0
-    # One measured current-direction action captures the leading eliminated
-    # population coupling.  Further directions cost another material closure
-    # each and previously added minutes without validating the noisy response.
-    return 1
-
-
 def _local_energy_mask(atmosphere, model):
     """Cells where the cancellation-prone local heating equation is useful."""
     tau = np.asarray(atmosphere.rosseland_optical_depth[:-1])
@@ -170,7 +160,7 @@ def _photospheric_flux_mask(atmosphere, model):
     return mask
 
 
-def _legacy_operator_split_correction(
+def _operator_split_temperature_correction(
     atmosphere,
     model,
     wavelength,
@@ -179,11 +169,15 @@ def _legacy_operator_split_correction(
     flux,
     target_pressure,
 ):
-    """Return the validated legacy PG1159 temperature/pressure iteration map.
+    """Return the operator-split PG1159 temperature/pressure iteration map.
 
-    The shared nonlinear driver still evaluates and backtracks every proposed
-    physical state.  This function only supplies the inexpensive direction
-    that the legacy atmosphere code used successfully.
+    Each cell above tau_Ross=10 takes a local radiative-equilibrium step
+    (heating over its Planck derivative, clipped and smoothed), plus a common
+    step that restores the emergent flux; the pressure, when supplied, moves
+    toward its hydrostatic target.  The shared nonlinear driver
+    still evaluates and backtracks every proposed physical state; this
+    function only supplies the inexpensive direction of the continuation
+    stages.
     """
     temperature = atmosphere.temperature
     planck = planck_lambda_angstrom(wavelength[:, None], temperature[None, :])
@@ -287,9 +281,9 @@ def rate_response_material(model, template, temperature, pressure, state):
             "NLTE material response requires its population radiation field"
         )
     radiation = (state.radiation_wavelength, state.radiation_mean_intensity)
-    # A diagonal-Lambda* local radiation response was tested here (2026-09-24)
-    # and made the upper-atmosphere columns worse against finite differences;
-    # the missing damping is non-local.  Keep the frozen-field tangent.
+    # The frozen-field tangent is used: a diagonal-Lambda* local radiation
+    # response makes the upper-atmosphere columns worse against finite
+    # differences because the missing damping is non-local.
     local = replace(
         model,
         metal_population_iterations=1,
@@ -728,10 +722,10 @@ class PG1159Equations:
             pressure = np.log(a.gas_pressure / target_pressure)
             physical_residual = np.r_[physical_residual, pressure]
             hydro = float(np.max(abs(pressure)))
-        operator_correction, proposed_correction = _legacy_operator_split_correction(
+        operator_correction, proposed_correction = _operator_split_temperature_correction(
             a, self.model, self.wave, c, field, flux, target_pressure
         )
-        # Temporary continuation stages solve the legacy fixed-point map, so
+        # Temporary continuation stages solve the operator-split fixed-point map, so
         # expose that map's correction as their nonlinear residual. This lets
         # the common driver's merit test accept a contraction even when an
         # individual physical residual is briefly non-monotone. The final
@@ -806,7 +800,7 @@ class PG1159Equations:
                     10.0,
                 )
             ),
-            maximum_legacy_proposed_log_temperature_correction=proposed_correction,
+            maximum_proposed_log_temperature_correction=proposed_correction,
             pg1159_hybrid_band=self.hybrid_band,
             _operator_split_correction=operator_correction,
             # Reused by the hybrid temperature correction, which would
@@ -863,7 +857,7 @@ class PG1159Equations:
                     trial_diagnostics["maximum_photospheric_total_flux_residual"],
                     trial_diagnostics["maximum_all_depth_total_flux_residual"],
                     trial_diagnostics["maximum_relative_cell_energy_balance_residual"],
-                    trial_diagnostics["maximum_legacy_proposed_log_temperature_correction"],
+                    trial_diagnostics["maximum_proposed_log_temperature_correction"],
                 )
                 self.coefficients[key] = c
                 if len(self.coefficients) > 2:
@@ -995,20 +989,11 @@ class PG1159Equations:
                     LOGGER.info("Measured PG1159 coupled thermal response direction")
                     return measured
 
-                probe_limit = int(
-                    getattr(
-                        self.model,
-                        "pg1159_population_response_probes",
-                        _population_response_probe_limit(
-                            self.model.population_nlte_fraction,
-                            self.certification_stage,
-                        ),
-                    )
-                )
-                if probe_limit < 0:
-                    raise ValueError(
-                        "pg1159_population_response_probes must be nonnegative"
-                    )
+                # One measured current-direction action captures the leading
+                # eliminated population coupling.  Further directions cost
+                # another material closure each without validating the noisy
+                # response.
+                probe_limit = 1
                 # The fixed-radiation material/transfer tangent already gave
                 # a tenfold flux reduction once the profile residual fell
                 # below 0.5.  A coupled population probe at that point doubled
@@ -1133,7 +1118,7 @@ def _initializer_ready(
 
 
 def _operator_split_direction(state, evaluation, jacobian, radius):
-    """Supply the legacy PG1159 map to the common globalization driver."""
+    """Supply the operator-split PG1159 map to the common globalization driver."""
     del state, jacobian, radius
     return np.asarray(
         evaluation.payload[2]["_operator_split_correction"], dtype=float
@@ -1196,10 +1181,6 @@ def _solve_stage_driver(
             else damped_thermal_direction
         ),
         merit_function="least-squares",
-        # The common model-agreement policy intentionally refuses radius growth
-        # for limited proposals. LM proposals are intrinsically bounded, so
-        # retain the driver's backtracking-based growth policy here.
-        trust_update="legacy",
         callback=callback,
         rejected_step_handoff=rejected_step_handoff,
     )
@@ -1257,8 +1238,8 @@ def _solve_stage(
     eq.anchor = initial_population_state
     # A spectrum-qualified final state must conserve the bolometric flux
     # through the declared structure, not only at the surface.  One percent
-    # admits the measured cold-origin PG 1424 solution while rejecting the
-    # legacy-shape state whose internal flux changes by nearly a factor of two.
+    # admits the measured cold-origin PG 1424 solution while rejecting a
+    # spurious state whose internal flux changes by nearly a factor of two.
     flux_tolerance = 1.0e-2 if certification_stage else provisional_thermal_tolerance
     local_energy_tolerance = (
         3.0e-3
@@ -1784,10 +1765,7 @@ def _refine_and_certify(
     if iteration_callback is not None and "iteration_callback" not in options:
         options["iteration_callback"] = iteration_callback
     # The temperature refinement holds the pressure structure fixed; radiation
-    # pressure enters the coupled Newton re-certification below.  Updating the
-    # pressure inside the refinement (options["include_radiative_acceleration"])
-    # is experimental and did not converge in the PG 1159-035 tests.
-    options.setdefault("include_radiative_acceleration", False)
+    # pressure enters the coupled Newton re-certification below.
     refined_atmosphere, refined_population, info = refine_upper_atmosphere(
         atmosphere,
         population,

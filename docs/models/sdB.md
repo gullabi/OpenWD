@@ -140,8 +140,9 @@ X-shooter spectra of the He-poor star HD 4539. Its parameters come from
 Schneider et al. (2018) and its metal abundances from Geier (2013). The bottom
 three panels show UVES spectra of the He-rich star LS IV−14°116, with the
 parameters, abundances and v sin i of Dorsch et al. (2020). The models have
-the metal-blanketed LTE structure (`research/sdb_paper_models.sh`). Light gray
-marks telluric bands. "IS" marks interstellar Ca II and Na D.
+the metal-blanketed LTE structure (`research/sdb_paper_models.sh`), and
+`research/plot_sdb_paper_comparison.py` makes the figure. Light gray marks
+telluric bands. "IS" marks interstellar Ca II and Na D.
 
 - HD 4539: the H and He lines agree with the data. Most Si II lines are
   about 1.5 times too deep, and Si III, N II, S III and Fe III are too
@@ -203,7 +204,9 @@ ratio.
 
 Other metal lines at the Teff that fits the silicon ionization (blue), with
 the published-Teff model (orange) for reference. The models are the same as
-in the figure above.
+in the figure above. `research/plot_sdb_silicon_ionization.py` makes the
+figures of this section from the metal-driver runs and the TLUSTY/SYNSPEC
+spectra; these inputs are not installed with OpenWD.
 
 - HD 4539 at 25,200 K: N II, S III and Fe III are deeper and close to the
   observed depths (core depth of N II 3995 Å: 0.14 against 0.16 observed,

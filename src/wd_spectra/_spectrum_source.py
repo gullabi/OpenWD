@@ -1,6 +1,6 @@
 """One checked coherent-scattering source law for all LTE spectra.
 
-The established piecewise-linear formal solver and the explicit Feautrier
+The piecewise-linear formal solver and the explicit Feautrier
 variants each solve their own scattering equations directly. An independent
 prescribed-source solve verifies closure; repeating the algebra used to
 construct S would not be a test. No flux normalization is applied.

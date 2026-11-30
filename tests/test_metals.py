@@ -20,12 +20,10 @@ from wd_spectra.metals import (
     ATOMIC_NUMBER,
     IONIZATION_ENERGY_EV,
     _hydrogen_state_with_trace_metal_electrons,
-    atomic_database_with_melendez_barbuy_feii_oscillator_strengths,
     augment_oxygen_i_6258_6271_multiplet,
     atmosphere_with_metal_electrons,
     ca_ii_electron_stark_rate_coefficient,
     ca_ii_helium_impact_rate_coefficient,
-    chondritic_metal_abundances,
     dense_helium_ionization_potential_shift_ev,
     helium_metal_lte_state_from_mass_fractions,
     helium_metal_number_abundances_from_mass_fractions,
@@ -41,12 +39,8 @@ from wd_spectra.metals import (
     neutral_impact_rate_from_hydrogen,
     o_i_optical_electron_stark_rate_coefficient,
     read_ca_i_he_profile_table,
-    read_ca_ii_he_profile_grid,
-    read_ca_ii_he_profile_table,
-    read_ca_ii_he_profile_temperature_grid,
     read_barklem_neutral_hydrogen_broadening,
     read_mg_he_red_wing_table,
-    read_mg_ii_he_profile_table,
     read_kurucz_gf100_atomic_database,
     read_nist_asd_strong_atomic_database,
     read_stout_atomic_database,
@@ -56,47 +50,6 @@ from wd_spectra.metals import (
     strong_uv_resonance_minimum_half_window_angstrom,
     unsold_hydrogen_impact_rate_coefficient,
 )
-
-
-def test_melendez_barbuy_feii_strength_replacement_is_matched_and_idempotent():
-    lower_energy = 2.8912 * 8065.544005
-    wavelength_vacuum = 5019.84
-    upper_energy = lower_energy + 1.0e8 / wavelength_vacuum
-    original = AtomicTransition(
-        1,
-        2,
-        2.0e6,
-        "E1",
-        wavelength_vacuum,
-        1.0e-3,
-    )
-    ion = AtomicIon(
-        "Fe",
-        1,
-        55.845,
-        16.1878,
-        (
-            AtomicLevel(1, lower_energy, 6.0, "a 6S J=5/2"),
-            AtomicLevel(2, upper_energy, 8.0, "z 6P J=7/2"),
-        ),
-        (original,),
-    )
-    database = AtomicDatabase(MappingProxyType({("Fe", 1): ion}))
-
-    updated = atomic_database_with_melendez_barbuy_feii_oscillator_strengths(
-        database
-    )
-    transition = updated.ions[("Fe", 1)].transitions[0]
-    expected_f = 10.0**-1.10 / 6.0
-    assert transition.absorption_oscillator_strength == pytest.approx(expected_f)
-    assert transition.einstein_a == pytest.approx(
-        original.einstein_a * expected_f / original.absorption_oscillator_strength
-    )
-    assert "1/142" in updated.source
-    assert (
-        atomic_database_with_melendez_barbuy_feii_oscillator_strengths(updated)
-        is updated
-    )
 
 
 def test_common_rocky_pollutants_have_atomic_constants():
@@ -452,15 +405,6 @@ def test_pg1159_mass_fractions_convert_to_number_ratios():
     assert 10.0**abundance["O"] == pytest.approx(
         (0.17 / ATOMIC_MASS_U["O"]) / (0.33 / 4.002602)
     )
-
-
-def test_chondritic_mixture_is_scaled_to_calcium_and_accepts_overrides():
-    abundance = chondritic_metal_abundances(
-        -10.0, overrides={"Mg": -8.1}, elements=("Mg", "Ca", "Fe")
-    )
-    assert abundance["Ca"] == -10.0
-    assert abundance["Mg"] == -8.1
-    assert abundance["Fe"] == pytest.approx(-8.840, abs=0.002)
 
 
 def test_helium_checkpoint_restart_requires_complete_structure():
@@ -1507,7 +1451,7 @@ def test_explicit_transition_declaration_is_not_filtered_by_query_endpoints(
     assert line.wavelength_vacuum_angstrom in centers
 
 
-def test_adaptive_profile_support_can_be_restricted_by_complete_element():
+def test_adaptive_profile_support_widens_saturated_lines():
     def synthetic_ion(element, charge, center=None):
         levels = [AtomicLevel(1, 0.0, 2.0, "ground")]
         transitions = []
@@ -1550,34 +1494,7 @@ def test_adaptive_profile_support_can_be_restricted_by_complete_element():
     fixed = metal_line_mass_absorption_coefficient(
         atmosphere, wavelength, database, state, **common
     )
-    empty = metal_line_mass_absorption_coefficient(
-        atmosphere,
-        wavelength,
-        database,
-        state,
-        profile_edge_optical_depth=0.01,
-        profile_edge_optical_depth_elements=(),
-        **common,
-    )
-    magnesium_only = metal_line_mass_absorption_coefficient(
-        atmosphere,
-        wavelength,
-        database,
-        state,
-        profile_edge_optical_depth=0.01,
-        profile_edge_optical_depth_elements=("Mg",),
-        **common,
-    )
-    magnesium_neutral_only = metal_line_mass_absorption_coefficient(
-        atmosphere,
-        wavelength,
-        database,
-        state,
-        profile_edge_optical_depth=0.01,
-        profile_edge_optical_depth_ions=(("Mg", 0),),
-        **common,
-    )
-    all_elements = metal_line_mass_absorption_coefficient(
+    adaptive = metal_line_mass_absorption_coefficient(
         atmosphere,
         wavelength,
         database,
@@ -1586,34 +1503,8 @@ def test_adaptive_profile_support_can_be_restricted_by_complete_element():
         **common,
     )
 
-    np.testing.assert_array_equal(empty, fixed)
-    magnesium_region = wavelength < 3900.0
-    calcium_region = wavelength > 4150.0
-    assert np.max(np.abs(
-        magnesium_only[magnesium_region] - fixed[magnesium_region]
-    )) > 0.0
-    np.testing.assert_array_equal(
-        magnesium_only[calcium_region], fixed[calcium_region]
-    )
-    np.testing.assert_array_equal(magnesium_neutral_only, magnesium_only)
-    np.testing.assert_array_equal(
-        all_elements[magnesium_region], magnesium_only[magnesium_region]
-    )
-    assert np.max(np.abs(
-        all_elements[calcium_region] - magnesium_only[calcium_region]
-    )) > 0.0
-
-    with pytest.raises(ValueError, match="mutually exclusive"):
-        metal_line_mass_absorption_coefficient(
-            atmosphere,
-            wavelength,
-            database,
-            state,
-            profile_edge_optical_depth=0.01,
-            profile_edge_optical_depth_elements=("Mg",),
-            profile_edge_optical_depth_ions=(("Mg", 0),),
-            **common,
-        )
+    for region in (wavelength < 3900.0, wavelength > 4150.0):
+        assert np.max(np.abs(adaptive[region] - fixed[region])) > 0.0
 
 
 def test_compiled_lte_metal_profile_batch_matches_python(monkeypatch):
@@ -1779,70 +1670,6 @@ def test_verner_edges_are_sampled_by_helium_structure_solver(
     assert atmosphere.metadata["radiative_equilibrium_includes_metal_bound_free"]
 
 
-def test_mg_ii_figure_profile_scales_linearly_with_helium_density(tmp_path: Path):
-    table_path = tmp_path / "mgii.dat"
-    rows = [f"{1800.0 + 10.0 * i:.1f} {1.0e-18 * (i + 1):.8e}" for i in range(30)]
-    table_path.write_text("\n".join(rows) + "\n", encoding="ascii")
-    table = read_mg_ii_he_profile_table(table_path)
-    cross_section = table.cross_section(
-        np.asarray([1800.0, 1900.0]), np.asarray([1.0e21, 2.0e21])
-    )
-    assert cross_section.shape == (2, 2)
-    assert cross_section[0, 0] == pytest.approx(0.5e-18)
-    assert cross_section[0, 1] == pytest.approx(1.0e-18)
-    assert cross_section[1, 1] == pytest.approx(11.0e-18)
-
-
-def test_unified_bridge_retains_ordinary_profile_outside_figure_table(
-    atomic_root: Path, tmp_path: Path,
-):
-    table_path = tmp_path / "mgii-limited.dat"
-    rows = [f"{1800.0 + 10.0 * i:.1f} 1.0e-18" for i in range(30)]
-    table_path.write_text("\n".join(rows) + "\n", encoding="ascii")
-    table = read_mg_ii_he_profile_table(table_path)
-    database = read_stout_atomic_database(
-        atomic_root, elements=("Mg",), maximum_charge=2
-    )
-    atmosphere = gray_helium_atmosphere(8000.0, 8.0, n_depth=8)
-    state = metal_lte_state(atmosphere, database, {"Mg": -7.0})
-    wavelength = np.asarray([2790.0, 2803.0, 2810.0])
-    ordinary = metal_line_mass_absorption_coefficient(
-        atmosphere, wavelength, database, state
-    )
-    bridged = metal_line_mass_absorption_coefficient(
-        atmosphere, wavelength, database, state,
-        mg_ii_he_profile_table=table,
-    )
-    np.testing.assert_allclose(bridged, ordinary, rtol=2e-14, atol=0.0)
-
-
-def test_mg_ii_reader_recovers_condition_and_continues_truncated_figure_tails(
-    tmp_path: Path,
-):
-    table_path = tmp_path / "mgii-blouin-figure.dat"
-    rows = [
-        f"{2600.0 + 10.0 * i:.1f} {1.0e-18 * (1 + min(i, 30 - i)):.8e}"
-        for i in range(31)
-    ]
-    table_path.write_text(
-        "# summed Mg II from Blouin, Dufour & Allard 2018, Fig. 1\n"
-        "# T=6000 K; n_He=1e22 cm^-3\n"
-        + "\n".join(rows) + "\n",
-        encoding="ascii",
-    )
-    table = read_mg_ii_he_profile_table(table_path)
-    assert table.temperature_kelvin == pytest.approx(6000.0)
-    assert table.helium_density_cm3 == pytest.approx(1.0e22)
-    assert table.continue_fitted_log_linear_tails
-    cross_section = table.cross_section(
-        np.asarray([2500.0, 2600.0, 2900.0, 3000.0]), np.asarray([1.0e22])
-    )[:, 0]
-    assert cross_section[0] > 0.0
-    assert cross_section[3] > 0.0
-    assert cross_section[0] < cross_section[1]
-    assert cross_section[3] < cross_section[2]
-
-
 def test_ca_i_figure_profiles_interpolate_in_density(tmp_path: Path):
     table_path = tmp_path / "cai.dat"
     rows = []
@@ -1900,89 +1727,6 @@ def test_ca_i_profile_combines_published_temperature_and_density_slices(
         table.cross_section(wavelength, 1.0e22, temperature=20_000.0),
         at_hot_node,
     )
-
-
-def test_ca_ii_figure_profile_scales_from_published_density(tmp_path: Path):
-    table_path = tmp_path / "caii.dat"
-    rows = [f"{3700.0 + 10.0 * i:.1f} 2.0e-17" for i in range(30)]
-    table_path.write_text(
-        "# figure bridge\n# T=10000 K; n_He=5e21 cm^-3\n"
-        + "\n".join(rows) + "\n",
-        encoding="ascii",
-    )
-    table = read_ca_ii_he_profile_table(table_path)
-    assert table.temperature_kelvin == pytest.approx(10_000.0)
-    assert table.helium_density_cm3 == pytest.approx(5.0e21)
-    cross_section = table.cross_section(
-        np.asarray([3800.0]), np.asarray([5.0e21, 2.0e22])
-    )
-    assert cross_section[0, 0] == pytest.approx(2.0e-17)
-    assert cross_section[0, 1] == pytest.approx(2.0e-17)
-
-
-def test_ca_ii_temperature_grid_interpolates_and_scales_density(
-    tmp_path: Path,
-):
-    paths = []
-    wavelength = np.linspace(3700.0, 4000.0, 31)
-    for temperature, sigma in ((4000.0, 1.0e-17), (10000.0, 4.0e-17)):
-        path = tmp_path / f"caii-{temperature:.0f}.dat"
-        path.write_text(
-            f"# test curve\n# T={temperature:g} K; n_He=5e21 cm^-3\n"
-            + "\n".join(
-                f"{local_wavelength:.8f} {sigma:.8e}"
-                for local_wavelength in wavelength
-            )
-            + "\n",
-            encoding="ascii",
-        )
-        paths.append(path)
-    table = read_ca_ii_he_profile_temperature_grid(paths)
-    geometric_temperature = np.sqrt(4000.0 * 10000.0)
-    cross_section = table.cross_section(
-        np.asarray([3850.0]),
-        np.asarray([2.5e21, 1.0e22]),
-        temperature=np.asarray([geometric_temperature, 4000.0]),
-    )
-    assert cross_section.shape == (1, 2)
-    assert cross_section[0, 0] == pytest.approx(1.0e-17)
-    assert cross_section[0, 1] == pytest.approx(1.0e-17)
-
-
-def test_ca_ii_temperature_density_grid_interpolates_both_dimensions(
-    tmp_path: Path,
-):
-    paths = []
-    wavelength = np.linspace(3700.0, 4000.0, 31)
-    for temperature, temperature_scale in ((4000.0, 1.0), (10000.0, 4.0)):
-        for density, density_scale in ((1.0e21, 1.0), (1.0e22, 10.0)):
-            path = tmp_path / f"caii-{temperature:.0f}-{density:.0e}.dat"
-            sigma = 1.0e-18 * temperature_scale * density_scale
-            path.write_text(
-                f"# test curve\n# T={temperature:g} K; n_He={density:g} cm^-3\n"
-                + "\n".join(
-                    f"{local_wavelength:.8f} {sigma:.8e}"
-                    for local_wavelength in wavelength
-                )
-                + "\n",
-                encoding="ascii",
-            )
-            paths.append(path)
-    table = read_ca_ii_he_profile_grid(paths)
-    cross_section = table.cross_section(
-        np.asarray([3850.0]),
-        np.asarray([np.sqrt(1.0e21 * 1.0e22), 5.0e20, 2.0e22]),
-        temperature=np.asarray([
-            np.sqrt(4000.0 * 10000.0),
-            4000.0,
-            10000.0,
-        ]),
-    )
-
-    assert cross_section.shape == (1, 3)
-    assert cross_section[0, 0] == pytest.approx(np.sqrt(4.0e-18 * 4.0e-17))
-    assert cross_section[0, 1] == pytest.approx(0.5e-18)
-    assert cross_section[0, 2] == pytest.approx(4.0e-17)
 
 
 def test_exact_voigt_matches_faddeeva_and_compiled_kernel():

@@ -11,7 +11,7 @@ from wd_spectra.light_metal_nlte import (
 )
 from wd_spectra.models import ModelData
 from wd_spectra._pg1159_builder import _model_atom, build_model
-from wd_spectra.pg1159_presets import PG1424_BEST_LINE_ATOM_COUNTS, mutable_atom_counts
+from wd_spectra.pg1159_presets import PG1159_BEST_LINE_ATOM_COUNTS, mutable_atom_counts
 
 
 def test_label_fields():
@@ -44,7 +44,7 @@ def pg1159_model():
     composition = {"He": 0.33, "C": 0.50, "O": 0.17}
     model, _ = build_model(
         ModelData.default(), composition, structure_only=False,
-        population_iterations=120, oxygen_atom_preset="extended54-complete",
+        population_iterations=120,
     )
     return model
 
@@ -138,7 +138,7 @@ def test_formal_importer_keeps_each_line_on_its_own_terms(pg1159_model, charge, 
 
 def test_lte_parent_mapping_never_contradicts_its_term(pg1159_model):
     cache = ModelData.default().cache
-    counts = mutable_atom_counts(PG1424_BEST_LINE_ATOM_COUNTS)
+    counts = mutable_atom_counts(PG1159_BEST_LINE_ATOM_COUNTS)
     for element, name, attribute in (
         ("C", "C_III-V", "carbon_formal_lte_parent_mapping"),
         ("O", "O_III-VII", "oxygen_formal_lte_parent_mapping"),

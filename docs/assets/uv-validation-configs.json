@@ -32,9 +32,7 @@
         "lyman_profile_source": "stark",
         "allard_minimum_effective_temperature": 9000.0,
         "balmer_self_broadening_prescription": null,
-        "balmer_self_broadening_truncation_closure": "stark-core",
-        "ca_ii_resonance_source": "chianti-reduced",
-        "strong_line_atomic_data": "stout"
+        "ca_ii_resonance_source": "chianti-reduced"
       },
       "target": "GD 40",
       "literature": {
@@ -80,9 +78,7 @@
         "lyman_profile_source": "stark",
         "allard_minimum_effective_temperature": 9000.0,
         "balmer_self_broadening_prescription": null,
-        "balmer_self_broadening_truncation_closure": "stark-core",
-        "ca_ii_resonance_source": "chianti-reduced",
-        "strong_line_atomic_data": "stout"
+        "ca_ii_resonance_source": "chianti-reduced"
       },
       "target": "G241-6",
       "literature": {
@@ -128,9 +124,7 @@
         "lyman_profile_source": "stark",
         "allard_minimum_effective_temperature": 9000.0,
         "balmer_self_broadening_prescription": null,
-        "balmer_self_broadening_truncation_closure": "stark-core",
-        "ca_ii_resonance_source": "chianti-reduced",
-        "strong_line_atomic_data": "stout"
+        "ca_ii_resonance_source": "chianti-reduced"
       },
       "target": "PG 1225-079",
       "literature": {
@@ -171,9 +165,7 @@
         "lyman_profile_source": "stark",
         "allard_minimum_effective_temperature": 9000.0,
         "balmer_self_broadening_prescription": null,
-        "balmer_self_broadening_truncation_closure": "stark-core",
-        "ca_ii_resonance_source": "chianti-reduced",
-        "strong_line_atomic_data": "stout"
+        "ca_ii_resonance_source": "chianti-reduced"
       },
       "target": "GD 61",
       "literature": {
@@ -220,9 +212,7 @@
         "lyman_profile_source": "stark",
         "allard_minimum_effective_temperature": 9000.0,
         "balmer_self_broadening_prescription": null,
-        "balmer_self_broadening_truncation_closure": "stark-core",
-        "ca_ii_resonance_source": "chianti-reduced",
-        "strong_line_atomic_data": "stout"
+        "ca_ii_resonance_source": "chianti-reduced"
       },
       "target": "GD 378",
       "literature": {
@@ -268,9 +258,7 @@
         "lyman_profile_source": "stark",
         "allard_minimum_effective_temperature": 9000.0,
         "balmer_self_broadening_prescription": null,
-        "balmer_self_broadening_truncation_closure": "stark-core",
-        "ca_ii_resonance_source": "chianti-reduced",
-        "strong_line_atomic_data": "stout"
+        "ca_ii_resonance_source": "chianti-reduced"
       },
       "target": "WD 1425+540",
       "literature": {
@@ -309,15 +297,13 @@
         "h2_lyman_werner_lines": true,
         "mixing_length_alpha": 0.8,
         "balmer_self_broadening_prescription": null,
-        "balmer_self_broadening_truncation_closure": "stark-core",
         "maximum_metal_charge": 3,
         "structure_maximum_metal_lines": null,
         "photospheric_depth_concentration": 1.0,
         "formal_maximum_metal_lines": null,
         "synthesis_transfer_depth_refinement": 4,
         "ca_ii_resonance_source": "chianti-reduced",
-        "metal_neutral_h_broadening": "barklem",
-        "strong_line_atomic_data": "stout"
+        "metal_neutral_h_broadening": "barklem"
       },
       "target": "G29-38",
       "literature": {
@@ -352,15 +338,13 @@
         "h2_lyman_werner_lines": true,
         "mixing_length_alpha": 0.8,
         "balmer_self_broadening_prescription": null,
-        "balmer_self_broadening_truncation_closure": "stark-core",
         "maximum_metal_charge": 3,
         "structure_maximum_metal_lines": null,
         "photospheric_depth_concentration": 1.0,
         "formal_maximum_metal_lines": null,
         "synthesis_transfer_depth_refinement": 4,
         "ca_ii_resonance_source": "chianti-reduced",
-        "metal_neutral_h_broadening": "barklem",
-        "strong_line_atomic_data": "stout"
+        "metal_neutral_h_broadening": "barklem"
       },
       "target": "GD 133",
       "literature": {
@@ -410,9 +394,7 @@
         "lyman_profile_source": "stark",
         "allard_minimum_effective_temperature": 9000.0,
         "balmer_self_broadening_prescription": null,
-        "balmer_self_broadening_truncation_closure": "stark-core",
-        "ca_ii_resonance_source": "chianti-reduced",
-        "strong_line_atomic_data": "stout"
+        "ca_ii_resonance_source": "chianti-reduced"
       },
       "target": "GD 362",
       "literature": {

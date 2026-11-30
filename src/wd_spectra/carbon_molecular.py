@@ -1,9 +1,9 @@
 """C2 data and coupled He/C ionization/dissociation for classical DQs.
 
-This module is opt-in. No existing composition or solver imports it unless
-carbon molecules are requested. Cross sections are per molecule, not per
-carbon nucleus. The ideal C I + C I <-> C2 mass action law is solved *inside*
-charge neutrality, so atomic lines cannot double-count molecular carbon.
+Only the DQ model (:mod:`wd_spectra._dq`) uses this module. Cross sections are
+per molecule, not per carbon nucleus. The ideal C I + C I <-> C2 mass action
+law is solved *inside* charge neutrality, so atomic lines cannot
+double-count molecular carbon.
 """
 
 from dataclasses import dataclass, replace
@@ -237,23 +237,22 @@ def carbon_helium_lte_state(
     database,
     log_carbon_to_helium,
     table,
-    *,
-    nonideal_ionization=True,
-    helium_reos3_table=None,
+    helium_reos3_table,
 ):
-    """Charge and particle-pressure closure, retaining the host HM partitions.
+    """Charge and particle-pressure closure on a He-REOS.3 helium host.
 
-    He/C atomic partition functions use the existing data. C2 formation is
-    ideal; pressure-shifted/distorted DQp bands and a dense-mixture free energy
-    are not supplied. This is restricted to trace carbon by the DQ interface.
+    The helium host is the He-REOS.3 fluid at the host pressure; free carbon
+    species, C2 and the change in electron density add ideal partial
+    pressures. He/C atomic partition functions use the existing data and the
+    C I ionization energy is lowered by the dense-helium shift. C2 formation
+    is ideal; pressure-shifted/distorted DQp bands and a dense-mixture free
+    energy are not supplied. The DQ interface restricts this to trace carbon.
     """
-    he = atmosphere.helium_lte_state
-    if he is None or not np.isfinite(log_carbon_to_helium):
+    if atmosphere.helium_lte_state is None or not np.isfinite(log_carbon_to_helium):
         raise ValueError("finite C/He and a helium atmosphere are required")
     t = atmosphere.temperature
     host_pressure = np.array(atmosphere.gas_pressure, copy=True)
-    if helium_reos3_table is not None:
-        he = _reos_host_state(t, host_pressure, helium_reos3_table)
+    he = _reos_host_state(t, host_pressure, helium_reos3_table)
     stages = database.ion_stages("C")
     if len(stages) < 2:
         raise ValueError("carbon requires at least C I and C II")
@@ -277,7 +276,6 @@ def carbon_helium_lte_state(
             - 54.4177655282 * EV / (BOLTZMANN * t),
         )
     )
-    particle = atmosphere.gas_pressure / (BOLTZMANN * t)
     nhe = he.helium_nuclei_density.copy()
 
     def populations(ne, nhe):
@@ -285,7 +283,7 @@ def carbon_helium_lte_state(
         for lo, hi in zip(stages[:-1], stages[1:]):
             shift = (
                 dense_helium_ionization_potential_shift_ev("C", nhe * HELIUM_MASS, t)
-                if nonideal_ionization and lo.charge == 0
+                if lo.charge == 0
                 else 0.0
             )
             ratios.append(
@@ -317,46 +315,39 @@ def carbon_helium_lte_state(
             upper, lower = np.where(high, middle, upper), np.where(high, lower, middle)
         ne = np.exp(0.5 * (lower + upper))
         c, c2, host, charge = populations(ne, nhe)
-        if helium_reos3_table is None:
-            calculated = nhe + np.sum(c, axis=0) + c2 + ne
-            pressure_error = np.max(np.abs(calculated / particle - 1))
-        else:
-            # REOS already contains the electrons of the isolated He host.
-            # Add only the *change* in electron pressure from charge coupling,
-            # plus the translational pressure of free C species and C2.
-            impurity_pressure = (
-                (np.sum(c, axis=0) + c2 + ne - he.electron_density) * BOLTZMANN * t
+        # REOS already contains the electrons of the isolated He host.
+        # Add only the *change* in electron pressure from charge coupling,
+        # plus the translational pressure of free C species and C2.
+        impurity_pressure = (
+            (np.sum(c, axis=0) + c2 + ne - he.electron_density) * BOLTZMANN * t
+        )
+        pressure_error = np.max(
+            np.abs(
+                (host_pressure + impurity_pressure) / atmosphere.gas_pressure - 1
             )
-            pressure_error = np.max(
-                np.abs(
-                    (host_pressure + impurity_pressure) / atmosphere.gas_pressure - 1
-                )
-            )
+        )
         if pressure_error < 1e-10:
             break
-        if helium_reos3_table is None:
-            nhe *= particle / calculated
-        else:
-            host_pressure = atmosphere.gas_pressure - impurity_pressure
-            if np.any(host_pressure <= 0):
-                raise ValueError(
-                    "trace-carbon pressure exceeds the available gas pressure"
-                )
-            he = _reos_host_state(t, host_pressure, helium_reos3_table)
-            nhe = he.helium_nuclei_density.copy()
-            helium_saha = np.stack(
-                (
-                    log_s
-                    + np.log(
-                        he.singly_ionized_partition_function
-                        / he.neutral_partition_function
-                    )
-                    - 24.587389011 * EV / (BOLTZMANN * t),
-                    log_s
-                    - np.log(he.singly_ionized_partition_function)
-                    - 54.4177655282 * EV / (BOLTZMANN * t),
-                )
+        host_pressure = atmosphere.gas_pressure - impurity_pressure
+        if np.any(host_pressure <= 0):
+            raise ValueError(
+                "trace-carbon pressure exceeds the available gas pressure"
             )
+        he = _reos_host_state(t, host_pressure, helium_reos3_table)
+        nhe = he.helium_nuclei_density.copy()
+        helium_saha = np.stack(
+            (
+                log_s
+                + np.log(
+                    he.singly_ionized_partition_function
+                    / he.neutral_partition_function
+                )
+                - 24.587389011 * EV / (BOLTZMANN * t),
+                log_s
+                - np.log(he.singly_ionized_partition_function)
+                - 54.4177655282 * EV / (BOLTZMANN * t),
+            )
+        )
     else:
         raise ValueError("He/C/C2 particle-pressure closure failed")
     charge_error = float(np.max(np.abs(ne / np.maximum(charge, 1e-300) - 1)))
@@ -384,7 +375,7 @@ def carbon_helium_lte_state(
         ne,
         np.sum(np.arange(len(stages))[:, None] * c, axis=0),
         host_ion_number_density=host,
-        nonideal_ionization=nonideal_ionization,
+        nonideal_ionization=True,
         total_mass_density=rho,
     )
     result = replace(
@@ -397,22 +388,16 @@ def carbon_helium_lte_state(
             "dq_charge_error": charge_error,
             "dq_pressure_error": float(pressure_error),
             "dq_maximum_carbon_molecular_fraction": float(np.max(2 * c2 / (a * nhe))),
-            **(
-                dict(
-                    dq_helium_host_pressure=host_pressure.tolist(),
-                    dq_helium_host_electron_density=he.electron_density.tolist(),
-                    dq_bulk_eos="He-REOS.3 host + ideal trace-carbon pressure; not a mixture free energy",
-                )
-                if helium_reos3_table is not None
-                else {}
-            ),
+            "dq_helium_host_pressure": host_pressure.tolist(),
+            "dq_helium_host_electron_density": he.electron_density.tolist(),
+            "dq_bulk_eos": "He-REOS.3 host + ideal trace-carbon pressure; not a mixture free energy",
         },
     )
     return result, metal, c2
 
 
 def _reos_host_state(temperature, pressure, table):
-    """Strict DQ experiment: no silent dilute-EOS substitute or extrapolation."""
+    """He-REOS.3 helium host state at (T, P); never extrapolates the table."""
     from .eos import hummer_mihalas_helium_lte_at_nuclei_density
 
     rho, _, inside = table.evaluate(pressure, temperature)
@@ -423,32 +408,4 @@ def _reos_host_state(temperature, pressure, table):
         rho / HELIUM_MASS,
         correlated_microfields=True,
         neutral_radius_scale=0.5,
-    )
-
-
-def c2_band_mass_absorption_coefficient(
-    atmosphere, wavelength_angstrom, metal_state, table
-):
-    """Compatibility diagnostic for explicitly supplied atomic-only states.
-
-    DQ generation uses carbon_helium_lte_state instead; this helper only
-    supports the pre-existing low-level fixed-state C2 spectrum keyword.
-    """
-    if (
-        metal_state.reference_species != "He"
-        or "C" not in metal_state.ion_number_density
-    ):
-        raise ValueError("C2 opacity requires helium and carbon")
-    k = c2_dissociation_constant(
-        atmosphere.temperature,
-        metal_state.partition_function[("C", 0)],
-        table.molecular_partition_function(atmosphere.temperature),
-    )
-    pool = metal_state.ion_number_density["C"][0]
-    atom = carbon_atomic_pool(pool, np.ones_like(pool), k)
-    return (
-        table.cross_section_for_wavelength_temperature(
-            wavelength_angstrom, atmosphere.temperature
-        )
-        * (atom**2 / k / atmosphere.mass_density)[None, :]
     )

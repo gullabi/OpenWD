@@ -601,11 +601,9 @@ def test_diagonal_lambda_matches_direct_source_perturbations():
         )
     )
     field = radiation_field(
-        tau, source, n_angle=5, calculate_tridiagonal_lambda=True
+        tau, source, n_angle=5, calculate_diagonal_lambda=True
     )
     assert field.diagonal_lambda is not None
-    assert field.subdiagonal_lambda is not None
-    assert field.superdiagonal_lambda is not None
     assert np.all((field.diagonal_lambda >= 0.0) & (field.diagonal_lambda <= 1.0))
     step = 1.0e-4
     for depth in range(source.shape[1]):
@@ -622,28 +620,6 @@ def test_diagonal_lambda_matches_direct_source_perturbations():
             rtol=2.0e-9,
             atol=2.0e-10,
         )
-        if depth + 1 < source.shape[1]:
-            numerical_below = (
-                changed.mean_intensity[:, depth + 1]
-                - field.mean_intensity[:, depth + 1]
-            ) / step
-            np.testing.assert_allclose(
-                numerical_below,
-                field.subdiagonal_lambda[:, depth + 1],
-                rtol=1.0e-7,
-                atol=4.0e-10,
-            )
-        if depth > 0:
-            numerical_above = (
-                changed.mean_intensity[:, depth - 1]
-                - field.mean_intensity[:, depth - 1]
-            ) / step
-            np.testing.assert_allclose(
-                numerical_above,
-                field.superdiagonal_lambda[:, depth - 1],
-                rtol=1.0e-7,
-                atol=4.0e-10,
-            )
 
 
 def test_integrated_emergent_flux_state_response_includes_opacity_changes():

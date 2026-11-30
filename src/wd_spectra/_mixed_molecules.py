@@ -3,8 +3,8 @@
 This is a chemical-picture closure, not a dense-fluid free-energy EOS. It
 retains the existing atomic occupation prescription, and includes H2, H2+,
 H-, and H3+ in nuclei, particle pressure, charge, and reaction enthalpy.
-HeH+ (H+ + He) joins them when ``include_helium_hydride_ion`` is set (or
-``eos.MIXED_HELIUM_HYDRIDE_ION_DEFAULT`` when it is None).
+HeH+ (H+ + He) joins them unless ``include_helium_hydride_ion`` is False
+(default ``eos.MIXED_HELIUM_HYDRIDE_ION_DEFAULT``).
 """
 import numpy as np
 from . import eos
@@ -24,7 +24,7 @@ def molecular_hydrogen_helium_lte(
     include_negative_hydrogen=True,
     trihydrogen_ion_partition_model="neale-tennyson-1995",
     conservation_tolerance=2e-11,
-    include_helium_hydride_ion=None,
+    include_helium_hydride_ion=eos.MIXED_HELIUM_HYDRIDE_ION_DEFAULT,
 ):
     """Solve mass action with three log densities and strict conservation.
 
@@ -44,8 +44,6 @@ def molecular_hydrogen_helium_lte(
     )
     shape = t.shape
     t, p, abundance = t.ravel(), p.ravel(), abundance.ravel()
-    if include_helium_hydride_ion is None:
-        include_helium_hydride_ion = eos.MIXED_HELIUM_HYDRIDE_ION_DEFAULT
     log_k_heh = (np.log(mol.helium_hydride_ion_formation_constant(t))
                  if include_helium_hydride_ion else None)
     options = dict(

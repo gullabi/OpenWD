@@ -19,7 +19,7 @@ from wd_spectra.radiative_transfer import (
     feautrier_radiation_field,
     radiation_field,
 )
-from wd_spectra.spectrum import synthesize_balmer_spectrum
+from wd_spectra.spectrum import _synthesize_hydrogen_spectrum
 from wd_spectra.validation.observed import (
     convolve_constant_resolving_power,
     convolve_variable_log_gaussian,
@@ -133,7 +133,7 @@ def test_balmer_synthesis_refuses_array_continuum_with_h2_lines():
     wavelength = np.linspace(4_000.0, 7_000.0, 50)
     opacity = np.full((wavelength.size, atmosphere.n_depth), 0.1)
     with pytest.raises(ValueError, match="scalar continuum_opacity"):
-        synthesize_balmer_spectrum(
+        _synthesize_hydrogen_spectrum(
             atmosphere,
             wavelength,
             continuum_opacity=opacity,

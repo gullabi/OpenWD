@@ -66,7 +66,7 @@ instrumental broadening.
 | Read the physics and options of a class | [Model guides](docs/models/README.md) |
 | Check if parameters were tested | [Tested ranges](docs/tested-temperature-ranges.md), [limitations](docs/limitations.md) |
 | Fit an observed DZ spectrum | [DZ fitting example](docs/examples/fitting-dz.md) |
-| Change the code | [Development guide](docs/development/README.md) |
+| Change the code | [Development guide](docs/development/README.md), [code layout](docs/development/code-layout.md) |
 
 ## Rules
 

@@ -103,7 +103,7 @@ jobs:
           curl --fail --location --retry 2 https://hitran.org/data/CIA/main/H2-He_2011.cia --output "$OPENWD_RESEARCH_DATA/H2-He_2011.cia"
       - name: Validate exact checksums, including cache hits
         if: startsWith(matrix.case, 'molecular-dab-')
-        run: python research/cool_models/check_data.py
+        run: python -m wd_spectra._cool.molecular_dab_data
       - name: One fresh model, full physical gates
         run: python tools/validate.py cold --case '${{ matrix.case }}' --jobs 1 --timeout 19800 --output results/validation
       - uses: actions/upload-artifact@v4

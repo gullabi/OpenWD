@@ -13,7 +13,7 @@ from wd_spectra.dense_helium_continuum import HARTREE_ERG
 
 
 @lru_cache(maxsize=24)
-def nodes(order,short_range):
+def nodes(order):
     x,w=np.polynomial.legendre.leggauss(order)
     edges=np.r_[_CORE,_R]
     if np.any(np.diff(edges)<=0):raise ValueError('Virial intervals must be ordered')
@@ -24,13 +24,13 @@ def nodes(order,short_range):
     r=np.r_[r,last/u]
     weights=np.r_[weights,.5*w*last/u**2]
     potential=neutral_potential_hartree(r)
-    coefficients=np.asarray(pair_response(r,short_range=short_range))*r[None,:]**2*weights[None,:]
+    coefficients=np.asarray(pair_response(r))*r[None,:]**2*weights[None,:]
     potential.flags.writeable=False;coefficients.flags.writeable=False
     return potential,coefficients
 
 
-def fixed_order(temperature,order,short_range):
-    potential,coefficients=nodes(order,short_range)
+def fixed_order(temperature,order):
+    potential,coefficients=nodes(order)
     t=np.asarray(temperature,float)
     thermal=t.ravel()*BOLTZMANN/HARTREE_ERG
     with np.errstate(over='raise',invalid='raise'):
@@ -38,13 +38,13 @@ def fixed_order(temperature,order,short_range):
     return result.reshape(t.shape+(2,))
 
 
-def pair_virial_integrals(temperature,*,short_range='constant'):
+def pair_virial_integrals(temperature):
     t=np.asarray(temperature,float)
     if np.any(~np.isfinite(t)) or np.any(t<=0):
         raise ValueError('Positive finite temperatures required')
-    low=fixed_order(t,16,short_range)
+    low=fixed_order(t,16)
     for order in (32,64,128,256,512):
-        high=fixed_order(t,order,short_range)
+        high=fixed_order(t,order)
         # Tighter than the reference integrator's 1e-8 relative tolerance.
         if np.all(abs(high-low)<=1e-12+1e-10*abs(high)):
             return high

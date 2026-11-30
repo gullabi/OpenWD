@@ -24,7 +24,10 @@ def test_dense_choice_uses_material_probe_not_teff(monkeypatch, t):
             reos_in_domain=True, electron_fraction=1e-6, density_fractional_change=0.2
         ),
     )
-    assert select_physics(DBConfig(effective_temperature=t)).workflow == "dense-db"
+    chosen = select_physics(DBConfig(effective_temperature=t))
+    assert chosen.workflow == "dense-db" and not chosen.in_development
+    # Provenance only: docs/tested-temperature-ranges.md lists 5000 K, not 9000 K.
+    assert chosen.tested_point is (t == 5000.0)
     monkeypatch.setattr(
         selection,
         "_helium_probe",
@@ -117,6 +120,13 @@ def test_metal_bearing_dab_keeps_atomic_route_or_refuses(monkeypatch, indicated)
         assert chosen.workflow == "dab" and "include_molecules" not in chosen.diagnostics
 
 
+def test_only_dq_is_in_development():
+    from wd_spectra.models import DQConfig, DOConfig
+
+    assert select_physics(DQConfig()).in_development
+    assert not select_physics(DOConfig()).in_development
+
+
 def test_unqualified_parameter_points_are_not_called_tested(monkeypatch):
     monkeypatch.setattr(
         selection,
@@ -135,7 +145,7 @@ def test_invalid_screen_tolerance(value):
 
 
 def test_dispatch_never_retries_with_other_physics_on_failure(monkeypatch, tmp_path):
-    choice = PhysicsSelection("dense-db", "test", {}, True, True)
+    choice = PhysicsSelection("dense-db", "test", {}, True, False)
     monkeypatch.setattr(automatic, "select_physics", lambda *a, **k: choice)
     calls = []
 
@@ -159,11 +169,11 @@ def test_dispatch_preserves_dense_gravity_and_refuses_overwrite(monkeypatch, tmp
     monkeypatch.setattr(
         automatic,
         "select_physics",
-        lambda *a, **k: PhysicsSelection("dense-db", "test", {}, False, True),
+        lambda *a, **k: PhysicsSelection("dense-db", "test", {}, False, False),
     )
     config = DBConfig(effective_temperature=5000.0, logg=7.5, quality="production")
     commands, _ = automatic._cool_commands(
-        config, PhysicsSelection("dense-db", "test", {}, False, True), tmp_path / "new"
+        config, PhysicsSelection("dense-db", "test", {}, False, False), tmp_path / "new"
     )
     command = commands[0]
     assert command[command.index('--logg')+1] == '7.5'
@@ -182,11 +192,11 @@ def test_only_dense_db_has_an_isolated_cool_worker(tmp_path):
 
 def _fake_cia(tmp_path, monkeypatch, *, pinned):
     import hashlib
-    from wd_spectra._cool import check_data
+    from wd_spectra._cool import molecular_dab_data
     path = tmp_path / "H2-He_2011.cia"
     path.write_bytes(b"stub table")
     digest = hashlib.sha256(b"stub table").hexdigest() if pinned else "0" * 64
-    monkeypatch.setitem(check_data.SHA256, "H2-He_2011.cia", digest)
+    monkeypatch.setitem(molecular_dab_data.SHA256, "H2-He_2011.cia", digest)
     return path
 
 
@@ -230,7 +240,7 @@ def test_dab_dispatch_refuses_unpinned_cia(monkeypatch, tmp_path):
 
 
 def test_cool_worker_environment_cannot_replace_parent_callbacks(monkeypatch, tmp_path):
-    choice = PhysicsSelection("dense-db", "test", {}, True, True)
+    choice = PhysicsSelection("dense-db", "test", {}, True, False)
     monkeypatch.setattr(automatic, "select_physics", lambda *a, **k: choice)
     calls = []
 
@@ -240,12 +250,12 @@ def test_cool_worker_environment_cannot_replace_parent_callbacks(monkeypatch, tm
         report.mkdir(parents=True)
         (report / "qualification.json").write_text(
             json.dumps(
-                dict(numerically_qualified_for_declared_experimental_physics=True)
+                dict(numerically_qualified=True)
             )
         )
         output = tmp_path / "run/worker/5000"
         output.mkdir(parents=True)
-        np.savetxt(output / "experimental-spectrum.txt", [[4000.0, 1.0], [5000.0, 2.0]])
+        np.savetxt(output / "spectrum.txt", [[4000.0, 1.0], [5000.0, 2.0]])
 
     monkeypatch.setattr(automatic.subprocess, "run", execute)
     result = automatic.run_model(
@@ -262,7 +272,7 @@ def test_missing_worker_spectrum_is_failure_not_qualified_result(monkeypatch, tm
     monkeypatch.setattr(
         automatic,
         "select_physics",
-        lambda *a, **k: PhysicsSelection("dense-db", "test", {}, True, True),
+        lambda *a, **k: PhysicsSelection("dense-db", "test", {}, True, False),
     )
 
     def no_spectrum(*a, **k):
@@ -270,7 +280,7 @@ def test_missing_worker_spectrum_is_failure_not_qualified_result(monkeypatch, tm
         report.mkdir(parents=True)
         (report / "qualification.json").write_text(
             json.dumps(
-                dict(numerically_qualified_for_declared_experimental_physics=True)
+                dict(numerically_qualified=True)
             )
         )
 

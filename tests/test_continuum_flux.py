@@ -12,10 +12,10 @@ from wd_spectra import (
     StokesSpectrum,
     gray_helium_atmosphere,
     gray_hydrogen_atmosphere,
-    synthesize_balmer_spectrum,
     synthesize_helium_spectrum,
     synthesize_hydrogen_spectrum,
 )
+from wd_spectra.spectrum import _synthesize_hydrogen_spectrum
 from wd_spectra.models import ModelData
 from wd_spectra.models.automatic import ModelRun
 from wd_spectra.models.common import ModelResult, save_model_result
@@ -42,8 +42,8 @@ def test_spectrum_continuum_is_optional_and_stokes_keeps_its_positional_order():
 def test_balmer_continuum_is_the_same_transfer_without_line_opacity(options):
     atmosphere = gray_hydrogen_atmosphere(12_000.0, 8.0, n_depth=24)
     wave = np.linspace(4700.0, 5000.0, 61)
-    spectrum = synthesize_balmer_spectrum(atmosphere, wave, **options)
-    lineless = synthesize_balmer_spectrum(
+    spectrum = _synthesize_hydrogen_spectrum(atmosphere, wave, **options)
+    lineless = _synthesize_hydrogen_spectrum(
         atmosphere, wave,
         precomputed_balmer_opacity=np.zeros((wave.size, atmosphere.n_depth)),
         **options,
@@ -59,7 +59,7 @@ def test_hydrogen_continuum_omits_lyman_and_keeps_pseudocontinuum():
     atmosphere = gray_hydrogen_atmosphere(15_000.0, 8.0, n_depth=24)
     wave = np.geomspace(1000.0, 9000.0, 300)
     plain = synthesize_hydrogen_spectrum(atmosphere, wave)
-    balmer_only = synthesize_balmer_spectrum(atmosphere, wave)
+    balmer_only = _synthesize_hydrogen_spectrum(atmosphere, wave)
     np.testing.assert_array_equal(
         plain.continuum_flux_lambda, balmer_only.continuum_flux_lambda
     )
@@ -68,7 +68,7 @@ def test_hydrogen_continuum_omits_lyman_and_keeps_pseudocontinuum():
     pseudo = synthesize_hydrogen_spectrum(
         atmosphere, wave, include_series_pseudocontinuum=True
     )
-    pseudo_only = synthesize_balmer_spectrum(
+    pseudo_only = _synthesize_hydrogen_spectrum(
         atmosphere, wave, include_series_pseudocontinuum=True,
         precomputed_balmer_opacity=np.zeros((wave.size, atmosphere.n_depth)),
     )
@@ -104,7 +104,7 @@ def test_helium_continuum_is_independent_of_lines(discretization):
 def test_saved_spectrum_has_continuum_column_and_round_trips(tmp_path):
     atmosphere = gray_hydrogen_atmosphere(12_000.0, 8.0, n_depth=16)
     wave = np.linspace(4700.0, 5000.0, 31)
-    spectrum = synthesize_balmer_spectrum(atmosphere, wave)
+    spectrum = _synthesize_hydrogen_spectrum(atmosphere, wave)
     save_model_result(ModelResult("DA", atmosphere, spectrum, None, {}), tmp_path / "run")
     path = tmp_path / "run" / "spectrum.txt"
     header = path.read_text().splitlines()[0]
@@ -122,7 +122,7 @@ def test_saved_spectrum_has_continuum_column_and_round_trips(tmp_path):
 
 def test_run_metadata_records_the_continuum_definition(tmp_path):
     atmosphere = gray_hydrogen_atmosphere(12_000.0, 8.0, n_depth=16)
-    spectrum = synthesize_balmer_spectrum(atmosphere, np.linspace(4700.0, 5000.0, 11))
+    spectrum = _synthesize_hydrogen_spectrum(atmosphere, np.linspace(4700.0, 5000.0, 11))
     save_model_result(ModelResult("DA", atmosphere, spectrum, None, {}), tmp_path / "run")
     saved = json.loads((tmp_path / "run" / "metadata.json").read_text())
     assert saved["spectrum_metadata"]["continuum_flux"] == spectrum.metadata["continuum_flux"]

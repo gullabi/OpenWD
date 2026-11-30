@@ -8,8 +8,8 @@ def temperature_response_probes(evaluate_offset, step, *, centered):
     ``evaluate_offset`` evaluates actual materials at a uniform log-temperature
     offset from an already validated base state. An invalid physical probe
     chooses the other side, never another EOS. Programming errors propagate.
-    If neither side is valid the domain exception propagates. Interior
-    forward/centered stencils keep their original offsets and values exactly.
+    If neither side is valid the domain exception propagates. Where both
+    sides are valid, the forward/centered stencils use the requested offsets.
     """
     try:
         primary = evaluate_offset(step)

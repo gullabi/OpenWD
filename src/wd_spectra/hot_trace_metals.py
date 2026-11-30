@@ -1,15 +1,17 @@
-"""Experimental trace-metal NLTE line formation on a fixed hydrogen atmosphere.
+"""Trace-metal NLTE line formation on a fixed hot H/He atmosphere.
 
 The caller supplies H/He absorption, emissivity and scattering on any requested
 vacuum wavelength grid. These can come directly from HotNLTEModel and its
 matched population state. Neither the host populations nor T, rho or ne are
 updated. Metal opacity DOES enter the radiation field used for metal rates.
 
-This first, deliberately low-level interface uses compact Stout fine-structure
-atoms, Verner ground continua, Kramers excited continua and approximate electron
-collisions from light_metal_nlte. Omitted levels remain inert LTE reservoirs;
-only transitions closed within the explicit atom contribute line opacity.
-It is a development calculation, not a validated abundance-fitting preset.
+The explicit atoms are compact Stout fine-structure atoms with Verner ground
+continua, Kramers excited continua and approximate electron collisions from
+light_metal_nlte; optional TLUSTY/OP photoionization tables, explicit
+collision data and total recombination coefficients replace these where
+supplied (see :func:`solve_hot_trace_metals`). Omitted levels remain inert LTE
+reservoirs; only transitions closed within the explicit atom contribute line
+opacity. docs/development/hot-daz-trace-metals.md describes the method.
 """
 from __future__ import annotations
 
@@ -51,12 +53,12 @@ _LOGGER = logging.getLogger(__name__)
 # The population criterion tests relative level changes only where they can
 # matter: levels holding at least POPULATION_DEFECT_FLOOR of the element (at
 # each depth), in layers at Rosseland depth >= POPULATION_DEFECT_MINIMUM_TAU.
-# With the former 1e-12 floor and every layer tested, 80-depth ZTF J1539
-# models stalled at defects of 0.05-0.1: the limiting levels held 1e-13 to
-# 1e-6 of the carbon (mostly the C VI ground) in the outermost layers, where
-# they oscillate under acceleration but form no observed line. Re-evaluated
-# with these limits, those stalled states pass while genuinely unconverged
-# photospheric levels (e.g. Si VI holding 1.4e-5 of Si) are still flagged.
+# Testing every level above 1e-12 at every depth stalls 80-depth ZTF J1539
+# models at defects of 0.05-0.1: levels holding 1e-13 to 1e-6 of the carbon
+# (mostly the C VI ground) in the outermost layers oscillate under
+# acceleration but form no observed line. With these limits genuinely
+# unconverged photospheric levels (e.g. Si VI holding 1.4e-5 of Si) are still
+# flagged.
 POPULATION_DEFECT_FLOOR = 1e-6
 POPULATION_DEFECT_MINIMUM_TAU = 1e-6
 # mali_overlap_mode="subordinate": a line keeps its operator next to a foreign
@@ -352,8 +354,6 @@ def solve_hot_trace_metals(
     accelerated_lambda: bool = False,
     mali_overlap_velocity: float | None = None,
     mali_overlap_mode: str = "exclude",
-    acceleration_scope: str = "tested",
-    acceleration_step_limit: str = "scale",
     convergence_criterion: str = "population",
     profile_block_tolerance: float = 1e-4,
     opacity_check_gate: float | None = 3.0,
@@ -411,18 +411,13 @@ def solve_hot_trace_metals(
     strips strongly thick lines next to a weak foreign line (N III 685.8 next
     to a silicon line at log N/N(H) = -6), leaving them on the slow ordinary
     iteration.
-    ``acceleration_scope`` selects the levels whose extrapolated step can
-    veto an Anderson update. "tested" (default) counts only what the population
-    convergence test counts (``POPULATION_DEFECT_FLOOR``,
-    ``POPULATION_DEFECT_MINIMUM_TAU``) and bounds the other levels' steps
-    individually; "all" counts every level above 1e-12 of its element at
-    every depth (the previous behaviour). On 80-depth sdB hosts many sparse outer-layer levels
-    rejected most updates, and the damped fallback then needed tens of extra
-    iterations. ``metadata["acceleration_outcomes"]`` counts accepted and
-    rejected updates by reason. Only the iteration path changes.
-    ``acceleration_step_limit="scale"`` (default) shortens an update whose
-    counted levels move by more than a factor e to that length instead of
-    rejecting it (outcome "scaled"); "reject" restores the damped fallback.
+    Only the levels that the population convergence test counts
+    (``POPULATION_DEFECT_FLOOR``, ``POPULATION_DEFECT_MINIMUM_TAU``) can veto
+    an Anderson update; the other levels' steps are bounded individually, so
+    sparse outer-layer levels do not reject most updates.  An update whose
+    counted levels move by more than a factor e is shortened to that length
+    (outcome "scaled").  ``metadata["acceleration_outcomes"]`` counts
+    accepted, scaled and rejected updates by reason.
     ``convergence_criterion="opacity"`` tests the undamped fixed-point
     residual in the quantities that enter the transfer: the change in metal
     absorption/emissivity produced by the proposed populations, relative to the
@@ -464,8 +459,6 @@ def solve_hot_trace_metals(
             or isinstance(acceleration_depth, bool) or not isinstance(acceleration_depth, int)
             or acceleration_depth < 0
             or mali_overlap_mode not in ("exclude", "subordinate")
-            or acceleration_scope not in ("all", "tested")
-            or acceleration_step_limit not in ("reject", "scale")
             or (mali_overlap_velocity is not None and not (np.isfinite(mali_overlap_velocity)
                                                          and mali_overlap_velocity > 0))
             or isinstance(n_angle, bool) or not isinstance(n_angle, int) or n_angle < 1):
@@ -473,7 +466,7 @@ def solve_hot_trace_metals(
     if set(abundances) - set(ATOMIC_NUMBER) or any(
             not np.isfinite(value) or value > 0 for value in abundances.values()):
         raise ValueError("provide supported elements with finite log10 abundances relative to H, at most zero")
-    metadata = dict(experimental=True, atmosphere_recomputed=False,
+    metadata = dict(atmosphere_recomputed=False,
                     host_populations_updated=False, electron_density_updated=False,
                     observationally_validated=False, metal_free_free_included=False,
                     abundance_convention="log10 N(Z)/N(H)",
@@ -781,22 +774,20 @@ def solve_hot_trace_metals(
             old = np.concatenate([states[e].population_density if e in states else p.lte_population_density
                                   for e, p in proposals.items()])
             target = np.concatenate([p.population_density for p in proposals.values()])
-            floor_fraction = POPULATION_DEFECT_FLOOR if acceleration_scope == "tested" else 1e-12
-            floors = np.concatenate([np.broadcast_to(floor_fraction * reference.element_number_density[e],
+            floors = np.concatenate([np.broadcast_to(POPULATION_DEFECT_FLOOR * reference.element_number_density[e],
                                                       p.population_density.shape)
                                      for e, p in proposals.items()])
             weights = np.minimum(1., np.maximum(old, target)/floors)
-            if acceleration_scope == "tested":
-                # Levels the convergence test ignores (below its floor, or in
-                # layers above its optical-depth limit) are bounded one by one
-                # instead of vetoing the whole extrapolated step.
-                weights = np.where(tested_layers[np.newaxis, :], weights, np.minimum(weights, 0.5))
+            # Levels the convergence test ignores (below its floor, or in
+            # layers above its optical-depth limit) are bounded one by one
+            # instead of vetoing the whole extrapolated step.
+            weights = np.where(tested_layers[np.newaxis, :], weights, np.minimum(weights, 0.5))
             if len(history) > 1 and history[-1] > 2 * history[-2]:
                 acceleration_history.clear()
             accelerated, outcome = (None, "cold start") if not states else population_update(
                 np.log(np.maximum(old, 1e-300)), np.log(np.maximum(target, 1e-300)),
                 acceleration_history, depth=acceleration_depth, mixing=damping, maximum_step=1.,
-                residual_weights=weights, oversized_step=acceleration_step_limit)
+                residual_weights=weights, oversized_step="scale")
             acceleration_outcomes[outcome] = acceleration_outcomes.get(outcome, 0) + 1
             if not states:
                 # Cold start: the LTE starting point carries no information
@@ -826,7 +817,6 @@ def solve_hot_trace_metals(
                     element_population_defect_history=element_history,
                     stopped_by_callback=stopped_by_callback,
                     accelerated_updates=accelerated_updates, acceleration_depth=acceleration_depth,
-                    acceleration_scope=acceleration_scope, acceleration_step_limit=acceleration_step_limit,
                     acceleration_outcomes=acceleration_outcomes,
                     population_wavelength_points=len(pop_wave), convergence_scope="fixed-host metal populations")
     metadata["represented_lte_fraction_minimum"] = {

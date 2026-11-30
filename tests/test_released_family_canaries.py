@@ -32,7 +32,6 @@ def test_released_family_cold_start(case, tmp_path):
     elif case == "pg1159-pg1424":
         config = PG1159Config(
             mass_fractions={"He": 0.52, "C": 0.45, "O": 0.03},
-            refine_upper_atmosphere=True,
         )
     elif case == "warm-dq-j1215":
         # The class defaults: WD J1215+4700 at the Kilic et al. (2026) parameters.

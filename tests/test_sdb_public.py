@@ -38,7 +38,7 @@ def test_run_model_dispatches_sdb_and_saves_the_continuum(public_data, gray_stru
     config = SdBConfig(effective_temperature=28000., logg=5.6, log_helium_to_hydrogen=-2.0,
                        hydrogen_levels=3, population_maximum_iterations=2)
     assert select_physics(config, data=public_data).workflow == 'sdb'
-    assert not select_physics(config, data=public_data).experimental
+    assert not select_physics(config, data=public_data).in_development
     wave = np.linspace(4000., 7000., 31)
     with pytest.warns(AtmosphereConvergenceWarning):
         run = run_model(config, tmp_path / 'run', data=public_data, wavelength=wave)
@@ -54,7 +54,6 @@ def test_run_model_dispatches_sdb_and_saves_the_continuum(public_data, gray_stru
     saved = json.loads((run.output_directory / 'metadata.json').read_text())
     assert saved['spectral_type'] == 'sdB'
     assert saved['model_metadata']['metals'] is False
-    assert saved['model_metadata']['experimental'] is False
     assert saved['model_metadata']['structure_convergence_status'] == 'converged'
     assert 'pseudo-continuum' in saved['spectrum_metadata']['continuum_flux']
     # The line-free continuum differs from the flux at the Balmer lines.

@@ -4,7 +4,7 @@ import pytest
 from wd_spectra._cool.dense_db_runner import atmosphere_at
 from wd_spectra._cool.run_cool_db import commands
 from wd_spectra._cool.audit_dense_spectrum import saved_parameters
-from wd_spectra._cool.dense_helium_eos import run_coordinates
+from wd_spectra._cool.dense_db_driver import parse_arguments
 
 
 def test_gravity_changes_hydrostatic_mass_not_material_state():
@@ -38,30 +38,38 @@ def test_nonfinite_gravity_is_rejected(logg):
         atmosphere_at(5000., np.ones(3), np.full(3,5000.), np.ones(3), logg=logg)
 
 
-def test_worker_and_audit_commands_share_requested_gravity(tmp_path):
-    solve, audit = commands(5000, tmp_path/'out', tmp_path/'table.npz', logg=7.75)
+def test_worker_and_audit_commands_share_requested_gravity_and_tables(tmp_path):
+    solve, audit = commands(5000, tmp_path/'out', logg=7.75)
     assert solve[solve.index('--logg')+1] == '7.75'
     assert audit[audit.index('--expected-logg')+1] == '7.75'
-    assert solve[solve.index('--max-iterations')+1] == '40'
-    assert solve[solve.index('--pseudo-time-sweeps')+1] == '80'
+    for option in ('--interaction-table', '--dense-heminus-ff'):
+        assert solve[solve.index(option)+1] == audit[audit.index(option)+1]
+    args = parse_arguments(solve[3:])
+    assert args.temperature == 5000 and args.logg == 7.75
+    assert args.output_root == (tmp_path/'out').resolve()
 
 
-def test_intermediate_parser_preserves_gravity_before_temperature(tmp_path):
-    args=run_coordinates(['--logg','7.75','5000','--physical-only','--output-root',str(tmp_path)])
-    assert args.temperature == 5000 and args.logg == 7.75 and args.n_depth == 80
+def test_worker_parser_preserves_gravity_before_temperature(tmp_path):
+    args = parse_arguments(['--logg', '7.75', '5000', '--output-root', str(tmp_path),
+                            '--interaction-table', 'a.npz', '--dense-heminus-ff', 'b.npz'])
+    assert args.temperature == 5000 and args.logg == 7.75
 
 
 def test_audit_rejects_metadata_structure_and_request_disagreement():
     meta = {'effective_temperature':5000., 'logg':7.75, 'atmosphere':{}}
-    saved = {'experimental_logg':np.array(7.75), 'experimental_effective_temperature':np.array(5000.)}
+    saved = {'logg':np.array(7.75), 'effective_temperature':np.array(5000.)}
     assert saved_parameters(meta, saved, 5000., expected_logg=7.75) == (5000.,7.75)
     with pytest.raises(ValueError, match='requested independent audit'):
         saved_parameters(meta, saved, 5000., expected_logg=8.)
-    with pytest.raises(ValueError, match='structure experimental_logg'):
-        saved_parameters(meta, {**saved,'experimental_logg':np.array(8.)}, 5000.)
+    with pytest.raises(ValueError, match='structure logg'):
+        saved_parameters(meta, {**saved,'logg':np.array(8.)}, 5000.)
     with pytest.raises(ValueError, match='temperature'):
         saved_parameters(meta, saved, 6000.)
-    assert saved_parameters({'atmosphere':{}}, {}, 5000., expected_logg=8.) == (5000.,8.)
+    # A record without the request or structure fields fails loudly.
+    with pytest.raises(KeyError):
+        saved_parameters({'atmosphere':{}}, saved, 5000.)
+    with pytest.raises(KeyError):
+        saved_parameters(meta, {}, 5000.)
 
 
 def test_audit_line_core_grid_integrates_a_thermal_doppler_core():

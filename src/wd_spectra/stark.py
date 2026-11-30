@@ -114,7 +114,7 @@ class StarkLine:
         # their lowest-density shape with a smaller, out-of-table ne would
         # squeeze that thermal core toward zero width. Preserve the entire
         # physical edge profile below the grid; in-range and high-density
-        # field scaling retain their previous floating-point operations.
+        # electron densities use the table field scaling directly.
         field_density = max(electron_density, 10.0 ** self.log_electron_density[0])
         field_strength = 1.25e-9 * field_density ** (2.0 / 3.0)
         return field_strength, local_log_profile

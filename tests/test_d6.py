@@ -6,8 +6,8 @@ import pytest
 
 from wd_spectra.d6 import (
     D6_STOUT_MAXIMUM_CHARGE,
-    D6_TLUSTY_TOPBASE_FILES,
-    D6_TLUSTY_RAP_FILES,
+    TLUSTY_TOPBASE_FILES,
+    TLUSTY_RAP_FILES,
     SDSS_J1637_LOG_NUMBER_ABUNDANCE,
     TOPbaseLevelPhotoionization,
     TOPbasePhotoionizationDatabase,
@@ -164,18 +164,18 @@ def test_d6_high_ion_levels_survive_when_their_lines_are_suppressed():
 
 def test_d6_uses_expanded_tlusty_neutral_carbon_oxygen_photoionization_atoms():
     carbon_url, carbon_checksum, carbon_element, carbon_charge = (
-        D6_TLUSTY_TOPBASE_FILES["c1_28+12lev.dat"]
+        TLUSTY_TOPBASE_FILES["c1_28+12lev.dat"]
     )
     assert "c1_28%2B12lev.dat" in carbon_url
     assert len(carbon_checksum) == 64
     assert (carbon_element, carbon_charge) == ("C", 0)
-    url, checksum, element, charge = D6_TLUSTY_TOPBASE_FILES[
+    url, checksum, element, charge = TLUSTY_TOPBASE_FILES[
         "o1_23+10lev.dat"
     ]
     assert "o1_23%2B10lev.dat" in url
     assert len(checksum) == 64
     assert (element, charge) == ("O", 0)
-    assert D6_TLUSTY_RAP_FILES["fe2p_14+11lev.rap"][2:] == ("Fe", 1)
+    assert TLUSTY_RAP_FILES["fe2p_14+11lev.rap"][2:] == ("Fe", 1)
 
 
 
@@ -289,7 +289,6 @@ def test_structure_line_ranking_respects_noncarbon_reference_element():
         1.0e-4,
         0,
         reference_element="O",
-        flux_weighted_line_ranking=True,
     )
     assert wavelength.size == 80
     assert wavelength[0] == pytest.approx(100.0)
@@ -319,7 +318,6 @@ def test_structure_grid_resolves_minimum_metal_line_profile_support():
         80,
         1.0e-4,
         10,
-        flux_weighted_line_ranking=False,
     )
     for offset in (-0.251, -0.25, -0.125, 0.0, 0.125, 0.25, 0.251):
         assert np.min(np.abs(wavelength - (center + offset))) < 1.0e-10
@@ -1104,28 +1102,6 @@ def test_metal_dissolution_retains_autoionizing_resonances():
         ),
         np.ones(2),
     )
-
-
-def test_metal_dissolution_continuum_cutoff_uses_local_microfields():
-    ion = AtomicIon(
-        "O", 0, ATOMIC_MASS_U["O"], IONIZATION_ENERGY_EV["O"][0], (), ()
-    )
-    lower = AtomicLevel(1, 0.0, 5.0, "ground")
-    upper = AtomicLevel(
-        2,
-        (IONIZATION_ENERGY_EV["O"][0] - 0.14) * 8065.544005,
-        7.0,
-        "10d",
-    )
-    survival = metal_rydberg_transition_survival_probability(
-        ion,
-        lower,
-        upper,
-        np.asarray([1.0e12, 1.0e18]),
-        np.asarray([13_000.0, 13_000.0]),
-        continuum_cutoff_probability=0.5,
-    )
-    np.testing.assert_array_equal(survival, [1.0, 0.0])
 
 
 def test_topbase_dissolved_pseudocontinuum_is_confined_redward_of_edge():

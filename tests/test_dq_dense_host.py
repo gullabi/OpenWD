@@ -93,9 +93,7 @@ def test_dense_host_never_substitutes_an_out_of_domain_eos(inputs):
 
 def test_dense_material_uses_the_same_host_eos_for_convection(inputs):
     data, _, bulk, molecular, seed = inputs
-    material = DQMaterial(
-        DQConfig(helium_eos="reos3", molecular_line_profile="line_bin"), data, molecular
-    )
+    material = DQMaterial(DQConfig(), data, molecular)
     a = material.with_temperature(seed, seed.temperature)
     thermo = material.thermodynamics(a)
     table = material.helium_reos3
@@ -117,24 +115,13 @@ def test_dense_material_uses_the_same_host_eos_for_convection(inputs):
     assert np.all(thermo.specific_heat_constant_pressure > 0)
 
 
-def test_dense_continuum_uses_updated_eos_and_same_structure_synthesis_path(inputs, tmp_path):
-    """Synthetic correction tests coupling, not the physical dense-He model."""
-    import json
-    from wd_spectra.dense_helium_continuum import DenseHeliumCorrectionTable
-    data, _, _, molecular, seed = inputs
-    logt = np.linspace(np.log(2000), np.log(40000), 7)
-    logn = np.linspace(0, np.log1p(2/.001), 9)
-    logw = np.linspace(np.log(1000), np.log(100000), 7)
-    factor = np.exp(-.01*logn[None,:,None]*(1+.02*logt[:,None,None])
-                    *np.ones((1,1,len(logw))))
-    path = tmp_path/"synthetic-not-physical.npz"
-    np.savez(path, log_temperature=logt, log1p_density=logn, log_wavelength=logw,
-             density_scale_g_cm3=.001, factor=factor,
-             metadata_json=json.dumps(dict(schema="dense-He-ff-v1", qualified=False,
-                                           scope="synthetic coupling test")))
-    config = DQConfig(helium_eos="reos3", molecular_line_profile="line_bin",
-                      helium_dense_continuum_path=str(path))
-    material = DQMaterial(config, data, molecular)
+def test_dense_continuum_uses_updated_eos_and_same_structure_synthesis_path(inputs):
+    """The released material evaluates the packaged correction on the closed state."""
+    from wd_spectra.models.dq import DQConfig as PublicConfig
+    from wd_spectra._dq.runtime import make_material
+    data, _, _, _, seed = inputs
+    seed = replace(seed, gas_pressure=np.geomspace(1e7, 1e10, seed.n_depth))
+    material = make_material(PublicConfig(7000., 8., -5.), data)
     a = material.with_temperature(seed, seed.temperature)
     wave = np.array([4339., 6200.])
     calls = []
@@ -143,26 +130,26 @@ def test_dense_continuum_uses_updated_eos_and_same_structure_synthesis_path(inpu
         calls.append((np.array(t), np.array(n)))
         return evaluate(w, t, n)
     material.dense_continuum.correction = record
-    structure = material.absorption(a, wave, include_c2=False, structure=True)
-    material.spectrum(a, wave, 3, include_c2=False)
+    structure = material.absorption(a, wave)
+    material.spectrum(a, wave, 3)
     for t, n in calls:
         np.testing.assert_array_equal(t, a.temperature)
         np.testing.assert_array_equal(n, a.helium_lte_state.neutral_he_density)
+    # Structure opacity, then the synthesis continuum; the synthesis line
+    # opacity reuses the exact cached columns of the same state.
     assert len(calls) == 2
     changed = material.with_temperature(seed, a.temperature*1.01)
-    trial = material.absorption(changed, wave, include_c2=False, structure=True)
+    trial = material.absorption(changed, wave)
     np.testing.assert_array_equal(calls[-1][0], changed.temperature)
     np.testing.assert_array_equal(calls[-1][1], changed.helium_lte_state.neutral_he_density)
     assert not np.array_equal(structure, trial)
     with pytest.raises(ValueError, match="outside supplied table"):
         material.absorption(a, np.array([800.]))
-    with pytest.raises(ValueError, match="requires helium_eos"):
-        DQMaterial(replace(config, helium_eos="ideal"), data, molecular)
-    zero = DenseHeliumCorrectionTable(path).correction(wave, a.temperature, np.zeros(a.n_depth))
+    zero = evaluate(wave, a.temperature, np.zeros(a.n_depth))
     np.testing.assert_array_equal(zero, 1.)
 
 
 def test_invalid_dense_table_is_not_substituted(inputs, tmp_path):
     data, _, _, molecular, _ = inputs
     with pytest.raises(FileNotFoundError):
-        DQMaterial(DQConfig(helium_eos="reos3", helium_dense_continuum_path=str(tmp_path/"missing.npz")), data, molecular)
+        DQMaterial(DQConfig(helium_dense_continuum_path=str(tmp_path/"missing.npz")), data, molecular)

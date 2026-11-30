@@ -19,7 +19,6 @@ from . import multilevel_nlte as h
 from .nlte import _profile_averaged_mean_intensity_nu
 from .nlte_core import NLTETransferCoefficients, _FixedTransferCache
 from .opacity import optical_depth_from_mass_opacity, electron_scattering_mass_coefficient
-from .spectrum import planck_lambda_angstrom
 
 
 @dataclass(frozen=True)
@@ -200,22 +199,26 @@ class HotNLTEModel:
                 for lower, upper in transitions}
         return neutral, ion, hydrogen
 
-    def solve_populations(self, atmosphere, previous_state=None, *, accelerated_lambda=False):
-        """Fixed-temperature populations by iterated statistical equilibrium.
-
-        ``accelerated_lambda`` (opt-in) preconditions the bound-bound rates
-        with the diagonal approximate lambda operator (MALI, see
-        ``_hot_mali``).  It changes the iteration path, not the fixed point
-        or the convergence test; the default leaves this method unchanged.
-        """
-        groups = self._line_problems(atmosphere)
+    def _population_wavelength(self, groups):
+        """Wavelength grid of the population iteration for these line problems."""
         grids = [he.default_neutral_helium_continuum_wavelength(self.helium_i_atom),
                  he.default_helium_ii_continuum_wavelength(self.maximum_helium_ii_level)]
         if self.log_hydrogen_to_helium is not None:
             grids.append(h._default_continuum_wavelength(self.maximum_hydrogen_level))
         grids.extend(p.continuum.wavelength_angstrom for group in groups
                      for problems in group.values() for p in problems)
-        wave = np.unique(np.concatenate(grids))
+        return np.unique(np.concatenate(grids))
+
+    def solve_populations(self, atmosphere, previous_state=None, *, accelerated_lambda=False):
+        """Fixed-temperature populations by iterated statistical equilibrium.
+
+        ``accelerated_lambda`` preconditions the bound-bound rates with the
+        diagonal approximate lambda operator (MALI, see ``_hot_mali``).  It
+        changes the iteration path, not the fixed point or the convergence
+        test.
+        """
+        groups = self._line_problems(atmosphere)
+        wave = self._population_wavelength(groups)
         current = self._rate_state(atmosphere) if previous_state is None else self.remap(atmosphere, previous_state)
         history = []
         coefficient_cache = _FixedTransferCache(atmosphere, wave)
@@ -226,15 +229,7 @@ class HotNLTEModel:
         for iteration in range(1, self.population_maximum_iterations+1):
             c = self.transfer_coefficients(atmosphere, wave, current, _cache=coefficient_cache)
             _, field, _ = transfer_field(atmosphere, c, n_angle=self.n_angle, check_source=False)
-            fields = []
-            for group in groups:
-                fields.append({key: np.average([
-                    _profile_averaged_mean_intensity_nu(
-                        p.continuum.wavelength_angstrom, p.lte_line_opacity,
-                        field.mean_intensity[np.searchsorted(wave, p.continuum.wavelength_angstrom)])
-                    for p in problems], axis=0,
-                    weights=[p.line.absorption_oscillator_strength for p in problems])
-                    for key, problems in group.items()})
+            fields = line_mean_intensities(groups, wave, field.mean_intensity)
             candidate = (self._rate_state(atmosphere, wave, field.mean_intensity, *fields)
                          if accelerator is None else
                          accelerator.state(current, c, field.mean_intensity, fields))
@@ -268,6 +263,35 @@ class HotNLTEModel:
                 proposal = log_old + .4*(log_new-log_old)
             current = with_departures(candidate, np.exp(proposal))
         return population_status(current, False, iteration, change)
+
+
+def line_mean_intensities(groups, wave, mean_intensity):
+    """Profile-averaged J_nu of each coupled transition, as the rates use it.
+
+    Each transition averages its line problems weighted by oscillator
+    strength; ``mean_intensity`` is J_lambda on ``wave``.
+    """
+    return [{key: np.average([
+        _profile_averaged_mean_intensity_nu(
+            p.continuum.wavelength_angstrom, p.lte_line_opacity,
+            mean_intensity[np.searchsorted(wave, p.continuum.wavelength_angstrom)])
+        for p in problems], axis=0,
+        weights=[p.line.absorption_oscillator_strength for p in problems])
+        for key, problems in group.items()} for group in groups]
+
+
+def population_grid_and_fields(model, atmosphere, state):
+    """Return the population-iteration inputs for ``state``.
+
+    ``(groups, wave, coefficients, mean_intensity, line_fields)`` exactly as
+    :meth:`HotNLTEModel.solve_populations` forms them, without its cache.
+    """
+    groups = model._line_problems(atmosphere)
+    wave = model._population_wavelength(groups)
+    coefficients = model.transfer_coefficients(atmosphere, wave, state)
+    _, field, _ = transfer_field(atmosphere, coefficients, n_angle=model.n_angle, check_source=False)
+    return (groups, wave, coefficients, field.mean_intensity,
+            line_mean_intensities(groups, wave, field.mean_intensity))
 
 
 def population_status(state, converged, iterations, change):

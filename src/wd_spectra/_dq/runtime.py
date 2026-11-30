@@ -1,12 +1,15 @@
-"""Cold DQ protocol: DQ physics on the unmodified shared structure solver.
+"""Cold DQ run: the released material on the unmodified shared structure solver.
 
-The material supplies DQ chemistry, opacity, refractive transfer and EOS
-through the solver callbacks. The structure itself is solved exactly as for
-cool DBs: one ``solve_adaptive_lte_structure`` call per domain, with the DB
-lower-domain recipe (deepen on any screening failure, x4 bottom pressure,
-restart the full phase sequence). There is no patched Newton, proposal,
-conditioning or coordinate layer, no restart from a saved atmosphere, and no
-fitted parameter.
+``make_material`` assembles the released DQ material from a public
+:class:`wd_spectra.models.dq.DQConfig`; ``run_cold`` runs one cold start,
+certifies it and writes the independent spectrum (the worker entry point is
+:mod:`.worker`). The material supplies DQ chemistry, opacity, refractive
+transfer and EOS through the solver callbacks. The structure itself is
+solved exactly as for cool DBs: one ``solve_adaptive_lte_structure`` call
+per domain, with the DB lower-domain recipe (deepen on any screening
+failure, x4 bottom pressure, restart the full phase sequence). There is no
+patched Newton, proposal, conditioning or coordinate layer, no restart from
+a saved atmosphere, and no fitted parameter.
 """
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -19,17 +22,16 @@ import time
 import numpy as np
 
 from wd_spectra._domain import solve_with_screened_boundary
+from wd_spectra.carbon_molecular import read_c2_cross_section_table
 from wd_spectra.constants import STEFAN_BOLTZMANN
 from wd_spectra.models.common import ModelData, ModelResult, save_model_result
 from . import base
 from .c2_ca import load_ca_table
 from .continuum_batches import CONTINUUM_BATCH_SIZE
 from .data import data_root, validate_data
-from .dq_refractive_material import RefractiveDQMaterial
-from .dq_structure_sampling import refined_material
-from . import dq_swan_impact_broadening as swan_broadening
+from .refractive_material import RefractiveDQMaterial
+from .structure_grid import refined_material
 from .provenance import digest, source_hashes
-from .swan_strength_cache import CachedSwan
 from .validation import independent_grid, qualify_spectrum
 
 PROTOCOL = 'dq-shared-solver-v1'
@@ -41,7 +43,7 @@ class ProductionDQMaterial(RefractiveDQMaterial):
     """Released DQ opacity, chemistry and refractive transfer."""
 
     # Process-memory guard (safety, not physics): deeper refractive domains
-    # (44+ layers) exceeded the historical 4 GiB.
+    # (44+ layers) need more than 4 GiB.
     maximum_memory_bytes = 10*1024**3
 
     def __init__(self, *args, **kwargs):
@@ -49,7 +51,7 @@ class ProductionDQMaterial(RefractiveDQMaterial):
         # Red far wings of carbon lines are bounded by the ground-state
         # Boltzmann factor (repulsive C*-He upper states; see metals docs).
         self.bounded_carbon.red_wing_boltzmann = True
-        self.experiment_metadata.update(
+        self.physics_metadata.update(
             protocol=PROTOCOL,
             helium_reos3_interpolation='ideal-excess (PCHIP log P, C1 Hermite log T)',
             thermodynamics='analytic derivatives of the same smooth REOS interpolant',
@@ -57,69 +59,45 @@ class ProductionDQMaterial(RefractiveDQMaterial):
             seed=f'gray hydrostatic seed with the declared REOS, tau_min {self.seed_tau_min:g}',
             domain_extension='deepen on any screening failure, x4 bottom pressure, restart',
             carbon_red_wing='ground-state Boltzmann factor exp(-h|dnu|/kT)',
+            carbon_line_opacity=f'{len(self.atomic_keys)} C I-IV E1 lines with f >= 1e-4',
+            helium_minus_free_free="partial-wave shape below John's (1994) 0.5063-micron edge",
             full_physics_validated=False,
         )
-
-    swan_helium_broadening = False
-
-    def swan_column(self, a, j, wavelength):
-        if not self.swan_helium_broadening:
-            return super().swan_column(a, j, wavelength)
-        if not hasattr(self.integrated_swan, 'broadened_cell_average'):
-            raise ValueError('Swan He broadening requested, but the supplied Swan line list '
-                             'cannot broaden; set swan_helium_broadening=False for it')
-        left, right = self.cell_shifts[float(a.gas_pressure[j])]
-        return self.integrated_swan.broadened_cell_average(
-            wavelength, float(a.temperature[j]), left, right,
-            float(a.helium_lte_state.neutral_he_density[j]))
 
     def solve(self, *args, **kwargs):
         # Structure iterations retain response matrices: keep a small Swan
         # strength cache there, the full one for the final synthesis.
-        cache = self.integrated_swan
-        budget = cache.strength_cache_bytes if isinstance(cache, CachedSwan) else None
-        if budget is not None:
-            cache.set_strength_cache_bytes(min(budget, SWAN_STRUCTURE_CACHE_BYTES))
+        budget = self.swan_lines.strength_cache_bytes
+        self.swan_lines.set_strength_cache_bytes(min(budget, SWAN_STRUCTURE_CACHE_BYTES))
         try:
             return super().solve(*args, **kwargs)
         finally:
-            if budget is not None:
-                cache.set_strength_cache_bytes(budget)
+            self.swan_lines.set_strength_cache_bytes(budget)
 
 
-def make_material(config, data=None, output=None, *, structure_stride=STRUCTURE_STRIDE):
-    """Construct the production DQ material; ``output`` is accepted for API compatibility."""
+def make_material(config, data=None, *, structure_stride=STRUCTURE_STRIDE):
+    """Construct the released DQ material for a public ``DQConfig``."""
     validate_data()
     root = data_root()
     physical = base.DQConfig(
         effective_temperature=config.effective_temperature,
         logg=config.logg, log_carbon_to_helium=config.log_carbon_to_helium,
         quality='standard', c2_table_path=str(root/'c2-8states-r15000.npz'),
-        helium_eos='reos3', swan_pressure_shift='blouin2019',
-        helium_dense_continuum_path=str(root/'correction.npz'),
-        helium_minus_free_free=getattr(config, 'helium_minus_free_free', 'partial-wave'))
-    table = base.read_c2_cross_section_table(physical.c2_table_path)
-    cls = refined_material(ProductionDQMaterial, 4000, full_continuum=True,
-                           structure_stride=structure_stride)
+        helium_dense_continuum_path=str(root/'correction.npz'))
+    table = read_c2_cross_section_table(physical.c2_table_path)
+    cls = refined_material(ProductionDQMaterial, 4000, structure_stride=structure_stride)
     material = cls(physical, ModelData.default() if data is None else data, table,
                    sampling_r=10000., sampling_phase=.5)
-    broadening = getattr(config, 'swan_helium_broadening', 'none')
-    swan_class = swan_broadening.ImpactBroadenedSwan if broadening == 'exomol-weisskopf' else CachedSwan
-    material.integrated_swan = swan_class(table, branches=root/'swan-completed.npz',
-                                          cache_grids=192, strength_cache_bytes=1024**3)
-    material.swan_helium_broadening = broadening == 'exomol-weisskopf'
-    material.experiment_metadata.update(
-        swan_helium_broadening=(swan_broadening.DESCRIPTION if material.swan_helium_broadening
-                                else 'none (thermal Doppler lines only)'))
     if config.include_c2_ca:
         material.ca_table = load_ca_table(table)
-    material.experiment_metadata.update(
+    material.physics_metadata.update(
         c2_ca_included=config.include_c2_ca,
-        c2_ca_profile='historical finite-bin rigid-rotor envelope; unshifted',
+        c2_ca_profile='finite-bin rigid-rotor band envelope; unshifted',
         c2_ca_strength='Lino da Silva 2024 Einstein coefficients; no fitted multiplier',
+        swan_line_profile='thermal Doppler; Blouin & Dufour (2019) shift averaged over each cell',
         swan_coverage='Hornkohl retained; ExoMol outside per-band v/J envelope',
-        swan_line_count=len(material.integrated_swan.nu),
-        swan_strength_cache_bytes=material.integrated_swan.strength_cache_bytes,
+        swan_line_count=len(material.swan_lines.nu),
+        swan_strength_cache_bytes=material.swan_lines.strength_cache_bytes,
         swan_structure_strength_cache_bytes=SWAN_STRUCTURE_CACHE_BYTES,
         helium_continuum_batch_size=CONTINUUM_BATCH_SIZE)
     return material
@@ -155,7 +133,7 @@ def run_cold(config, output, *, data=None, wavelength=None, n_depth=40,
         material.deadline = started+config.maximum_seconds
         report['constitutive_data'] = validate_data()
         report['physical_config'] = asdict(material.config)
-        report['physics_metadata'] = material.experiment_metadata
+        report['physics_metadata'] = material.physics_metadata
 
         def progress(i, atmosphere, diagnostics):
             row = dict(iteration=i, depths=atmosphere.n_depth,

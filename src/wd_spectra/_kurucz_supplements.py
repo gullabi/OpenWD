@@ -39,11 +39,12 @@ def catalogue(key):
 
 
 def augment(database):
-    """Preserve Stout records; add the prospective qualified set once.
+    """Preserve Stout records; add the qualified Kurucz set once.
 
-    Only the two level extensions already present in the previous defaults
-    are retained. Lower-strength qualified channels supply natural widths,
-    without instantiating additional absorption lines below the fixed floor.
+    The only added levels are the two listed under the manifest's
+    ``legacy_level_extensions``.  Lower-strength qualified channels supply
+    natural widths, without instantiating additional absorption lines below
+    the fixed floor.
     """
     from .metals import AtomicDatabase, AtomicLevel, AtomicTransition
 

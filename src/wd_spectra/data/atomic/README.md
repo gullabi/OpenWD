@@ -10,15 +10,15 @@ Original Stout records and the two previously added levels are retained.
 Qualified weaker branches contribute to natural widths. Runtime ranking,
 line budgets and a conservative addition-only peak-opacity screen control cost.
 
-This replaces the former default full Cr II and selected Fe II/Si II imports
-described below. Those files and explicit augmentation functions remain for
-historical controls and bare/custom-atom experiments. Calling them on an
-already qualified default atom leaves that atom unchanged. Set
-`include_default_supplements=False` to read original Stout alone; the legacy
-Si II configuration flag does not remove qualified lines already in the reader.
+The full Cr II and selected Fe II/Si II imports described below are not
+part of the default reader. Their files and augmentation functions apply them
+to a bare or custom atom (for example one read with
+`include_default_supplements=False`, which gives original Stout alone).
+Calling them on an atom that already carries the qualified default lines
+leaves that atom unchanged.
 See the [observational and timing validation](../../../../docs/validation/independent-kurucz.md).
 
-## Historical full Kurucz Cr II import
+## Full Kurucz Cr II import
 
 `gf2401.all.xz` is an xz-compressed, otherwise unmodified copy of Robert L.
 Kurucz's full Cr II list:
@@ -51,7 +51,7 @@ database for diagnostic comparisons. Reapplying
 These are independently authored atomic data; credit Robert L. Kurucz and
 the original source in scientific uses. See [third-party notices](../../../../THIRD_PARTY_NOTICES.md).
 
-## Historical Kurucz Si II import
+## Kurucz Si II import
 
 `gf1401_observed.all.xz` is an xz-compressed subset of Kurucz's Si II list:
 
@@ -64,7 +64,7 @@ the original source in scientific uses. See [third-party notices](../../../../TH
 - SHA-256 of the decompressed subset:
   `8dc64ef88de44a91d59ec431b631149a87afca70f7a805a5b0537db4af1e0b39`.
 
-`augment_silicon_ii_kurucz_transitions` (always applied by DZ/DAZ) reads it
+`augment_silicon_ii_kurucz_transitions` reads it
 in missing-transition mode and keeps only
 transitions whose two levels both match existing Stout Si II levels (0.1 cm^-1
 and equal weight). Stout contains the 3s3p(3Po)3d 2Fo levels at 131677.1 and
@@ -75,7 +75,7 @@ functions are unchanged. Kurucz-only levels are not imported; most lie far
 above the first ionization limit, and lines to them (for example Si II
 1399.94/1400.27 A) are not observed in hot DAZ COS spectra.
 
-## Historical Kurucz Fe II ultraviolet missing transitions
+## Kurucz Fe II ultraviolet missing transitions
 
 `gf2601_uv_missing.all.xz` contains 145 otherwise unmodified rows from
 Kurucz's Fe II `gf2601.all` (K13):
@@ -116,8 +116,3 @@ These identifications support filling missing opacity; no abundance, damping
 or oscillator-strength factor is fitted to the white dwarfs. The selection
 and provenance are also recorded in `gf2601_uv_missing.provenance.json`.
 
-## Fe II oscillator strengths
-
-`feii_melendez_barbuy_2009.dat` contains the separately selected
-Melendez--Barbuy (2009) optical Fe II oscillator strengths. It is not part of
-the default missing-transition supplementation policy.

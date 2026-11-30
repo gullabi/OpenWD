@@ -31,7 +31,6 @@ def planck_state(model, atmosphere, wavelength):
         wavelength,
         mean,
         elements=model.nlte_metal_elements,
-        photoionization_threshold_data=model.trace_photoionization_threshold_data,
     )
     levels = []
     for element, prefix in [("C", "carbon"), ("O", "oxygen")]:

@@ -23,7 +23,6 @@ from wd_spectra.pg1159 import PG1159NLTEModel
 
 def test_defaults_enable_the_validated_policy():
     config = PG1159Config()
-    assert config.rydberg_upgrades is True
     assert config.refinement_local_maximum_rosseland_depth == pytest.approx(1e-3)
     assert config.local_energy_minimum_rosseland_depth == pytest.approx(1e-5)
     assert config.maximum_local_energy_minimum_rosseland_depth == pytest.approx(1e-3)
@@ -38,7 +37,6 @@ def test_defaults_enable_the_validated_policy():
 @pytest.mark.parametrize(
     "change",
     [
-        {"rydberg_upgrades": 1},
         {"refinement_local_maximum_rosseland_depth": 0.0},
         {"local_energy_minimum_rosseland_depth": float("nan")},
         {"maximum_local_energy_minimum_rosseland_depth": 2.0},
@@ -181,11 +179,11 @@ def test_extended_oxygen_vi_high_l_terms_get_one_seaton_gbar():
     from wd_spectra.models.pg1159 import required_atomic_files
 
     data = ModelData.default()
-    if not all(path.is_file() for path in required_atomic_files(data, "extended54-complete")):
+    if not all(path.is_file() for path in required_atomic_files(data)):
         pytest.skip("PG1159 atomic data not installed")
     model, _ = build_model(
         data, {"He": 0.33, "C": 0.48, "O": 0.17}, structure_only=True,
-        population_iterations=1, oxygen_atom_preset="extended54-complete",
+        population_iterations=1,
     )
     table = model.oxygen_photoionization_threshold_data[5]
     assert table.threshold_cross_section_includes_gbar is False
