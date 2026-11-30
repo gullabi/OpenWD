@@ -4,12 +4,10 @@ from dataclasses import replace
 
 import numpy as np
 
-from . import helium_nlte as he
 from . import hot_nlte as hn
 from . import multilevel_nlte as h
 from ._hot_mali import HotMALI
 from ._hot_rates import PreparedLineAverages
-from .nlte import _profile_averaged_mean_intensity_nu
 from .nlte_core import _FixedTransferCache
 
 LOGGER = logging.getLogger(__name__)
@@ -32,26 +30,10 @@ def _stage_coefficients(model, atmosphere, wave, state, cache, strength):
     )
 
 
-def _native_line_fields(wave, mean, groups):
-    return [{key: np.average([
-        _profile_averaged_mean_intensity_nu(
-            p.continuum.wavelength_angstrom, p.lte_line_opacity,
-            mean[np.searchsorted(wave, p.continuum.wavelength_angstrom)])
-        for p in problems], axis=0,
-        weights=[p.line.absorption_oscillator_strength for p in problems])
-        for key, problems in group.items()} for group in groups]
-
-
 def solve_sdb_populations(model, atmosphere):
     """Follow the ionization balance from continuum transfer to full NLTE."""
     groups = model._line_problems(atmosphere)
-    grids = [he.default_neutral_helium_continuum_wavelength(model.helium_i_atom),
-             he.default_helium_ii_continuum_wavelength(model.maximum_helium_ii_level)]
-    if model.log_hydrogen_to_helium is not None:
-        grids.append(h._default_continuum_wavelength(model.maximum_hydrogen_level))
-    grids.extend(p.continuum.wavelength_angstrom for group in groups
-                 for problems in group.values() for p in problems)
-    wave = np.unique(np.concatenate(grids))
+    wave = model._population_wavelength(groups)
     base = model._rate_state(atmosphere)
     _, reference = hn.population_arrays(base)
     current = hn.with_departures(base, np.ones_like(reference))
@@ -80,7 +62,7 @@ def solve_sdb_populations(model, atmosphere):
                 atmosphere, coefficients, n_angle=model.n_angle, check_source=False)
             mean = field.mean_intensity
             if strength == 1.0:
-                fields = _native_line_fields(wave, mean, groups)
+                fields = hn.line_mean_intensities(groups, wave, mean)
             elif strength == 0.0:
                 fields = continuum_fields
             else:

@@ -1,8 +1,9 @@
-"""Direct source solution for the established piecewise-linear formal transfer.
+"""Direct source solution for the piecewise-linear formal transfer.
 
-Construct the exact Lambda operator by differentiating the existing sweeps.
+Construct the exact Lambda operator by differentiating the sweeps of
+:func:`wd_spectra.radiative_transfer.radiation_field`.
 Wavelength chunks bound storage; no iteration budget masquerades as closure.
-This retains the original vacuum extrapolation and bottom source boundary.
+The vacuum extrapolation and bottom source boundary are those of that solver.
 """
 
 from __future__ import annotations

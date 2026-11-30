@@ -97,7 +97,6 @@ def commands(tier, cases=()):
     if tier == "fast":
         return {
             "components": pytest + ["tests", "-m", "not canary and not spectral"],
-            "cool-components": pytest + ["research/cool_models"],
         }
     available = SPECTRA if tier == "spectra" else REGRESSIONS if tier == "regression" else COLD
     if set(cases) - set(available):
@@ -184,7 +183,7 @@ def numerical_identity(root=ROOT):
     conservatively invalidate all expensive results, not just guessed consumers.
     """
     inputs = {}
-    for folder in ("src", "csrc", "research/cool_models", "tests/data", "tools"):
+    for folder in ("src", "csrc", "tests/data", "tools"):
         for path in sorted((root / folder).rglob("*")):
             if not path.is_file() or "__pycache__" in path.parts:
                 continue
@@ -365,9 +364,7 @@ def main(argv=None):
         "VECLIB_MAXIMUM_THREADS",
     ):
         os.environ[key] = "1"
-    os.environ["PYTHONPATH"] = (
-        str(ROOT / "src") + os.pathsep + str(ROOT / "research/cool_models")
-    )
+    os.environ["PYTHONPATH"] = str(ROOT / "src")
     os.environ["PYTHONUNBUFFERED"] = "1"
     os.environ["PYTHONNOUSERSITE"] = "1"
     os.environ.pop("PYTEST_ADDOPTS", None)

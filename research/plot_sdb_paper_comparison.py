@@ -3,10 +3,9 @@
 
     python research/plot_sdb_paper_comparison.py --models results/sdb/paper --output results/sdb/paper/figure
 
-Same layout and normalization as the DO/DAO paper figure
-(research/plot_hot_paper_comparison.py on main): stacked full-width panels,
-observation gray, OpenWD orange, each spectrum independently normalized with
-the paper's broad upper-envelope helper, observed vacuum wavelengths, gaps
+Stacked full-width panels, observation gray, OpenWD orange, each spectrum
+independently normalized with the broad upper-envelope helper of the OpenWD
+paper figures (upper_envelope_normalize), observed vacuum wavelengths, gaps
 left blank.  Stellar parameters and abundances are fixed at published values
 (see research/sdb_paper_models.sh); nothing is fitted here.  Models are
 convolved with a Gaussian at each instrument's resolving power and shifted by
@@ -16,7 +15,6 @@ the Dorsch et al. (2020) UVES co-adds in the stellar rest (air) frame.
 from __future__ import annotations
 
 import argparse
-import ast
 import hashlib
 import json
 from pathlib import Path
@@ -30,14 +28,13 @@ from matplotlib.lines import Line2D
 
 LIGHT_SPEED_KMS = 299792.458
 ROOT = Path(__file__).resolve().parents[1]
-WORKSPACE = ROOT.parents[1]
 # Matplotlib sizes for the printed standard: the 8.0 in figure is printed at 0.95\textwidth = 6.77 in.
 PRINT_SCALE = 8.0 / 6.77
 AXIS_LABEL_SIZE, TICK_SIZE, SECONDARY_SIZE = 8.5 * PRINT_SCALE, 7.5 * PRINT_SCALE, 6.5 * PRINT_SCALE
 OBS = ROOT / 'results/sdb/obs'
 # key: (label, observation, instrument, resolving power below/above the split, split (A, air), RV km/s)
-# The paper's X-shooter display mask (validate_metal_suite._broad_observation_mask)
-# within this range: the UVB/VIS dichroic join of the public Phase-3 products.
+# The paper's X-shooter display mask within this range: the UVB/VIS dichroic
+# join of the public Phase-3 products.
 XSHOOTER_MASKS = ((5330.0, 5590.0),)
 # X-shooter covers the whole range: three equal bands.
 XSHOOTER_BANDS = ((3800.0, 4800.0), (4800.0, 5800.0), (5800.0, 6800.0))
@@ -81,14 +78,35 @@ def identity(path):
     return dict(path=str(path.resolve()), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
 
 
+def upper_envelope_normalize(wavelength: np.ndarray, flux: np.ndarray, bin_width: float = 60.0) -> np.ndarray:
+    """Divide by the smoothed 90th-percentile envelope of ``bin_width`` A bins.
+
+    The broad upper-envelope normalization of the OpenWD DZ/DQ/DO paper
+    figures, copied unchanged from ``_upper_envelope_normalize`` in the
+    authors' DZ validation script (``scripts/validate_metal_suite.py``, not
+    part of this repository).
+    """
+    edges = np.arange(wavelength[0], wavelength[-1] + bin_width, bin_width)
+    centers: list[float] = []
+    envelope: list[float] = []
+    for left, right in zip(edges[:-1], edges[1:]):
+        selected = (wavelength >= left) & (wavelength < right) & np.isfinite(flux) & (flux > 0.0)
+        if np.count_nonzero(selected) >= 5:
+            centers.append(0.5 * (left + right))
+            envelope.append(float(np.percentile(flux[selected], 90.0)))
+    centers_array = np.asarray(centers)
+    envelope_array = np.asarray(envelope)
+    if envelope_array.size < 2:
+        return flux / np.nanmedian(flux)
+    if envelope_array.size >= 3:
+        envelope_array = np.convolve(np.pad(envelope_array, 1, mode="edge"), [0.25, 0.5, 0.25], mode="same")[1:-1]
+    continuum = np.interp(wavelength, centers_array, envelope_array, left=envelope_array[0], right=envelope_array[-1])
+    return flux / continuum
+
+
 def paper_normalizer():
-    """The DZ/DQ/DO paper figures' broad upper-envelope helper, loaded alone."""
-    path = WORKSPACE / 'scripts/validate_metal_suite.py'
-    module = ast.parse(path.read_text())
-    node = next(n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == '_upper_envelope_normalize')
-    scope = {'np': np}
-    exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), 'exec'), scope)
-    return scope[node.name], identity(path)
+    """Return the paper figures' upper-envelope normalizer and its provenance."""
+    return upper_envelope_normalize, dict(function='upper_envelope_normalize', **identity(Path(__file__)))
 
 
 def air_to_vacuum(air):

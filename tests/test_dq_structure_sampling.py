@@ -1,54 +1,51 @@
 import numpy as np
 import pytest
 
-from wd_spectra._dq.dq_structure_sampling import augment_uv, refined_material, thinned_grid
+from wd_spectra._dq.structure_grid import (
+    augment_continuum, refined_material, sampling_grid, thinned_grid)
 
 
-def test_original_nodes_and_non_uv_are_preserved():
-    original = np.array([1000., 1250., 2000., 3799., 4000., 100000.])
-    refined = augment_uv(original, 4000)
-    assert np.all(np.isin(original, refined))
-    np.testing.assert_array_equal(refined[refined >= 3800.], original[original >= 3800.])
-    assert np.all(np.diff(refined) > 0)
-    np.testing.assert_array_equal(augment_uv(refined, 4000), refined)
-
-
-def test_no_extension_outside_input_domain():
-    refined = augment_uv([2000., 3000.], 4000)
-    assert refined[0] == 2000. and refined[-1] == 3000.
-
-
-def test_full_continuum_preserves_nodes_and_refines_infrared():
+def test_continuum_refinement_preserves_nodes_and_refines_infrared():
     original=np.array([1000.,1250.,3800.,5100.,6800.,100000.])
-    refined=augment_uv(original,4000,full_continuum=True)
+    refined=augment_continuum(original,4000)
     assert np.all(np.isin(original,refined))
     assert np.all(np.isin(np.geomspace(1000.,100000.,4000),refined))
-    np.testing.assert_array_equal(augment_uv(refined,4000,full_continuum=True),refined)
-    limited=augment_uv([2000.,9000.],4000,full_continuum=True)
+    assert np.all(np.diff(refined) > 0)
+    np.testing.assert_array_equal(augment_continuum(refined,4000),refined)
+    limited=augment_continuum([2000.,9000.],4000)
     assert limited[0]==2000. and limited[-1]==9000.
 
 
 @pytest.mark.parametrize('wave', [[1000., 999.], [1000., np.nan], [0., 1.]])
 def test_invalid_grid_rejected(wave):
     with pytest.raises(ValueError):
-        augment_uv(wave, 4000)
+        augment_continuum(wave, 4000)
+
+
+def test_opacity_sampling_grid_is_log_uniform_with_endpoints():
+    grid = sampling_grid(3800., 6800., 10000., .5)
+    count = int(np.ceil(10000.*np.log(6800./3800.)))
+    assert grid[0] == 3800. and grid[-1] == 6800. and len(grid) == count+2
+    np.testing.assert_allclose(np.diff(np.log(grid[1:-1])), np.log(6800./3800.)/count, rtol=1e-9)
+    with pytest.raises(ValueError, match='opacity-sampling'):
+        sampling_grid(3800., 6800., 999.)
 
 
 def test_material_records_the_actual_augmented_grid():
     class Base:
         def __init__(self):
-            self.experiment_metadata = {'fixed_wavelength_grid': None}
+            self.physics_metadata = {'fixed_wavelength_grid': None}
         def structure_grid(self, seed, count):
             return np.array([1000., 2000., 5000., 100000.])
     material = refined_material(Base, 4000)()
     wave = material.structure_grid(None, 300)
     np.testing.assert_array_equal(wave, material.saved_structure_grid)
-    assert material.experiment_metadata['uv_structure_sampling_requires_saved_spectrum'] is False
+    assert material.physics_metadata['continuum_sampling_reference_points'] == 4000
     assert len(wave) > 4
 
 
 @pytest.mark.parametrize('stride', [1, 2, 4, 100])
-def test_thinning_matches_experiment_exactly(stride):
+def test_thinning_keeps_every_nth_node_and_the_last(stride):
     original = np.geomspace(1000., 100000., 20)
     expected = np.unique(np.r_[original[::stride], original[-1]])
     np.testing.assert_array_equal(thinned_grid(original, stride), expected)
@@ -78,25 +75,24 @@ def test_public_material_thins_once_after_refinement_on_each_domain(tmp_path, mo
 
     class Base:
         def __init__(self):
-            self.experiment_metadata = {}
+            self.physics_metadata = {}
         def structure_grid(self, seed, count):
             return seed
         def spectrum(self, atmosphere, wave, n_angle):
             return wave
 
-    material = refined_material(Base, 4000, full_continuum=True,
-                                structure_stride=runtime.STRUCTURE_STRIDE)()
+    material = refined_material(Base, 4000, structure_stride=runtime.STRUCTURE_STRIDE)()
     for original in (np.array([1000., 2000., 5000., 100000.]),
                      np.array([1000., 2222., 4444., 5555., 100000.])):
-        full = augment_uv(original, 4000, full_continuum=True)
+        full = augment_continuum(original, 4000)
         expected = np.unique(np.r_[full[::4], full[-1]])
         wave = material.structure_grid(original, 300)
         np.testing.assert_array_equal(wave, expected)
         np.testing.assert_array_equal(material.saved_structure_grid, expected)
-        assert material.experiment_metadata['structure_sampling_stride'] == 4
-        assert material.experiment_metadata['structure_nodes_before_thinning'] == len(full)
-        assert material.experiment_metadata['structure_nodes_after_thinning'] == len(expected)
+        assert material.physics_metadata['structure_sampling_stride'] == 4
+        assert material.physics_metadata['structure_nodes_before_thinning'] == len(full)
+        assert material.physics_metadata['structure_nodes_after_thinning'] == len(expected)
     fine = independent_grid()
     assert len(fine) == 218520
     assert material.spectrum(None, fine, 4) is fine
-    assert material.experiment_metadata['final_synthesis_thinned'] is False
+    assert material.physics_metadata['final_synthesis_thinned'] is False

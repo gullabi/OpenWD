@@ -61,14 +61,13 @@ class HeliumREOS3Table:
     reported through ``inside_domain`` so a caller can retain its dilute-gas
     EOS rather than extrapolating the dense table.
 
-    ``interpolation`` selects that default (``"smooth"``) or one of two
-    alternatives. ``"ideal-excess"`` interpolates the same excess quantities,
+    ``interpolation`` selects that default (``"smooth"``) or
+    ``"ideal-excess"``, which interpolates the same excess quantities,
     ``ln(rho/rho_ideal)`` and ``u - 3kT/(2 m_He)``, with PCHIP along each
     isotherm in ``log(P)`` and a monotone C1 cubic Hermite across isotherms in
     ``log(T)``, continues the dilute endpoint below the lowest tabulated
     density, and provides analytic c_P, Q and nabla_ad (``thermodynamics``);
-    DQ atmospheres use it. ``"log-linear"`` is the historical interpolant,
-    kept for comparison. ``"hm-excess"`` (helium hosts of DZ atmospheres)
+    DQ atmospheres use it. ``"hm-excess"`` (helium hosts of DZ atmospheres)
     supplies only the table's non-ideal excess over the Hummer--Mihalas EOS;
     see :meth:`hm_excess`.
     """
@@ -81,10 +80,8 @@ class HeliumREOS3Table:
     interpolation: str = "smooth"
 
     def __post_init__(self) -> None:
-        if self.interpolation not in ("smooth", "ideal-excess", "log-linear", "hm-excess"):
-            raise ValueError(
-                "REOS interpolation must be 'smooth', 'ideal-excess', 'log-linear' or 'hm-excess'"
-            )
+        if self.interpolation not in ("smooth", "ideal-excess", "hm-excess"):
+            raise ValueError("REOS interpolation must be 'smooth', 'ideal-excess' or 'hm-excess'")
         temperature = np.asarray(self.temperature_grid, dtype=np.float64)
         if temperature.ndim != 1 or temperature.size < 2:
             raise ValueError("REOS temperature grid must be one-dimensional")
@@ -345,8 +342,6 @@ class HeliumREOS3Table:
         ):
             raise ValueError("pressure and temperature must be finite and positive")
         shape = pressure.shape
-        if self.interpolation == "log-linear":
-            return self._evaluate_linear(pressure, temp)
         if self.interpolation == "ideal-excess":
             flat_pressure, flat_temperature = pressure.ravel(), temp.ravel()
             phi, psi, _, _, inside = self._excess(np.log(flat_pressure), np.log(flat_temperature))
@@ -411,7 +406,7 @@ class HeliumREOS3Table:
         gas_pressure: ArrayLike,
         temperature: ArrayLike,
     ) -> tuple[FloatArray, FloatArray, NDArray[np.bool_]]:
-        """Original linear-in-log interpolation (kept for comparison/fallback)."""
+        """Linear-in-log interpolation of the table (finite values outside the support)."""
 
         pressure, temp = np.broadcast_arrays(
             np.asarray(gas_pressure, dtype=np.float64),

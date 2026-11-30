@@ -19,7 +19,6 @@ from wd_spectra import (
     psm20_debye_l_mixing_rate_coefficient,
     psm20_l_mixing_rate_coefficient,
     read_chianti_term_collision_strengths,
-    read_norad_oxygen_vi_photoionization_data,
     read_sirocco_topbase_photoionization_data,
     read_tmad_structure_model_atom,
     read_tlusty_photoionization_threshold_data,
@@ -286,83 +285,6 @@ PhotMac 108.0 5.0e-20
     np.testing.assert_allclose(with_collisions.line_collision_gbar, (0.31, 0.31))
 
 
-def test_norad_oxygen_vi_reader_maps_partial_sections_by_n_and_l(
-    tmp_path: Path,
-):
-    energy_path = tmp_path / "o6.en.ls.txt"
-    energy_path.write_text(
-        """8 2 E
-2 3 1 2
-1 0.000000E+00
-1 T 1 7 3 -7.34723E-01
-2 T 1 8 3 -5.62518E-01
-2 4 0 1
-1 0.000000E+00
-1 T 1 8 4 -5.62495E-01
-0 0 0 0
-""",
-        encoding="ascii",
-    )
-    photo_path = tmp_path / "o6.ptpx.ls.txt"
-    photo_path.write_text(
-        """8 2 P
-2 3 1 1
-1 3 3
-7.34723E-01 0.1000
-7.34723E-01 2.40
-1.469446E+00 0.60
-2.204169E+00 0.20
-2 3 1 2
-1 3 3
-5.62518E-01 0.1000
-5.62519E-01 2.60
-1.125036E+00 0.65
-1.687554E+00 0.21
-2 4 0 1
-1 3 3
-5.62495E-01 0.1000
-5.62495E-01 0.63
-1.124990E+00 0.16
-1.687485E+00 0.05
-0 0 0 0
-""",
-        encoding="ascii",
-    )
-    ion = AtomicIon(
-        element="O",
-        charge=5,
-        atomic_mass_u=ATOMIC_MASS_U["O"],
-        ionization_energy_ev=IONIZATION_ENERGY_EV["O"][5],
-        levels=(
-            AtomicLevel(1, 0.0, 2.0, "O602S  2S"),
-            AtomicLevel(2, 800_000.0, 14.0, "O607F  2FO"),
-            AtomicLevel(3, 820_000.0, 14.0, "O608F  2FO"),
-            AtomicLevel(4, 820_100.0, 18.0, "O608G  2G"),
-        ),
-        transitions=(),
-        source="synthetic TMAD O VI term atom",
-    )
-
-    data = read_norad_oxygen_vi_photoionization_data(
-        energy_path,
-        photo_path,
-        ion,
-    )
-
-    assert data.level_label == ("O607F  2FO", "O608F  2FO", "O608G  2G")
-    np.testing.assert_allclose(
-        data.threshold_cross_section_cm2,
-        (2.40e-18, 2.60e-18, 0.63e-18),
-    )
-    threshold = data.threshold_frequency_hz[1]
-    evaluated = data.cross_section(
-        np.asarray((threshold, 2.0 * threshold)),
-        threshold,
-        level_label="O608F  2FO",
-    )
-    np.testing.assert_allclose(evaluated, (2.60e-18, 0.65e-18))
-
-
 def test_chianti_reader_sums_fine_components_onto_population_terms(
     tmp_path: Path,
 ):
@@ -577,19 +499,18 @@ def test_compiled_metal_line_profile_accumulation_matches_python():
     np.testing.assert_allclose(
         compiled_emissivity, python_emissivity, rtol=3.0e-13, atol=0.0
     )
-    if getattr(_rt, "METAL_PROFILE_DEPTH_MAJOR", 0):
-        depth_absorption = np.zeros((n_depth, wavelength.size))
-        depth_emissivity = np.zeros_like(depth_absorption)
-        _rt.accumulate_metal_line_profiles(
-            wavelength, np.ascontiguousarray(planck.T), center, strength,
-            gaussian, lorentz, minimum_half_window, static_scale,
-            static_amplitude, population, lower_departure, upper_departure,
-            exponential, _HOLTSMARK_COMPILED_ARGUMENT,
-            _HOLTSMARK_COMPILED_WEIGHT, depth_absorption,
-            depth_emissivity, True, True,
-        )
-        np.testing.assert_array_equal(depth_absorption.T, compiled_absorption)
-        np.testing.assert_array_equal(depth_emissivity.T, compiled_emissivity)
+    depth_absorption = np.zeros((n_depth, wavelength.size))
+    depth_emissivity = np.zeros_like(depth_absorption)
+    _rt.accumulate_metal_line_profiles(
+        wavelength, np.ascontiguousarray(planck.T), center, strength,
+        gaussian, lorentz, minimum_half_window, static_scale,
+        static_amplitude, population, lower_departure, upper_departure,
+        exponential, _HOLTSMARK_COMPILED_ARGUMENT,
+        _HOLTSMARK_COMPILED_WEIGHT, depth_absorption,
+        depth_emissivity, True, True,
+    )
+    np.testing.assert_array_equal(depth_absorption.T, compiled_absorption)
+    np.testing.assert_array_equal(depth_emissivity.T, compiled_emissivity)
 
 
 def test_compiled_metal_line_rate_means_match_python():
@@ -1328,72 +1249,19 @@ C402S  2S NONE             0.0 2.0
     assert no_cbx.lte_bound_bound_couplings[0].collision_record == (
         1, (0.1, 0.2)
     )
-    processed_no_cbx = read_tmad_structure_model_atom(
-        no_cbx_path,
-        formal,
-        infer_lte_collisions_from_cbb=False,
-    )
-    assert processed_no_cbx.lte_bound_bound_couplings[0].collision_record is None
-    promoted = read_tmad_structure_model_atom(
-        path, formal, promote_lte_levels_per_charge={2: 1}
-    )
-    assert promoted.levels_per_charge[2] == 3
-    assert len(promoted.atomic_database.ions[("C", 2)].transitions) == 2
-    assert promoted.formal_level_mapping[("C", 2, 3)] == (("C", 2, 3),)
-    assert promoted.lte_level_reservoir == {}
-    assert promoted.lte_bound_bound_couplings == ()
-
-    label_promoted = read_tmad_structure_model_atom(
-        path, formal, promote_lte_level_labels=("C303S  1S",)
-    )
-    assert label_promoted.levels_per_charge[2] == 3
-    assert len(label_promoted.atomic_database.ions[("C", 2)].transitions) == 2
-    assert label_promoted.formal_level_mapping[("C", 2, 3)] == (("C", 2, 3),)
-    assert label_promoted.lte_level_reservoir == {}
-
-    selected_after_demote = read_tmad_structure_model_atom(
-        path,
-        formal,
-        target_nlte_levels_per_charge={2: 1, 3: 1},
-        promote_lte_level_labels=("C303S  1S",),
-    )
-    assert selected_after_demote.levels_per_charge[2] == 2
-    assert selected_after_demote.atomic_database.ions[("C", 2)].levels[1].label == (
-        "C303S  1S"
-    )
-
-    try:
+    with pytest.raises(ValueError, match="non-autoionizing"):
         read_tmad_structure_model_atom(
-            path, formal, promote_lte_level_labels=("C399X  9X",)
+            path, formal, target_nlte_levels_per_charge={2: 4, 3: 1}
         )
-    except ValueError as error:
-        assert "no LTE level" in str(error)
-    else:
-        raise AssertionError("unknown targeted LTE term should have failed")
-
-    try:
-        read_tmad_structure_model_atom(
-            path, formal, promote_lte_level_labels=("C304S' 1PO",)
-        )
-    except ValueError as error:
-        assert "autoionizing state" in str(error)
-    else:
-        raise AssertionError("RDI autoionizing term should not be promoted")
-
-    historical_control = read_tmad_structure_model_atom(
-        path,
-        formal,
-        target_nlte_levels_per_charge={2: 4, 3: 1},
-        diagnostic_allow_rdi_level_promotion=True,
-    )
-    assert historical_control.levels_per_charge[2] == 4
 
     targeted = read_tmad_structure_model_atom(
         path, formal, target_nlte_levels_per_charge={2: 3, 3: 1}
     )
     assert dict(targeted.levels_per_charge) == {2: 3, 3: 1}
     assert len(targeted.atomic_database.ions[("C", 2)].transitions) == 2
+    assert targeted.formal_level_mapping[("C", 2, 3)] == (("C", 2, 3),)
     assert targeted.lte_level_reservoir == {}
+    assert targeted.lte_bound_bound_couplings == ()
 
     demoted = read_tmad_structure_model_atom(
         path, formal, target_nlte_levels_per_charge={2: 1, 3: 1}
@@ -1638,13 +1506,13 @@ C402S  2S NONE             0.0 2.0
     }
     formal = AtomicDatabase(MappingProxyType(ions), source="synthetic formal atom")
     promoted = read_tmad_structure_model_atom(
-        path, formal, promote_lte_levels_per_charge={2: 1}
+        path, formal, target_nlte_levels_per_charge={2: 2}
     )
     assert promoted.levels_per_charge[2] == 2
     assert ("C", 2, 2) not in promoted.formal_level_mapping
 
 
-def test_explicit_tmad_superlevel_can_be_retained_without_formal_components(
+def test_explicit_tmad_superlevel_without_formal_components_is_rejected(
     tmp_path: Path,
 ):
     path = tmp_path / "C_III-IV"
@@ -1680,11 +1548,6 @@ C402S  2S NONE             0.0 2.0
     formal = AtomicDatabase(MappingProxyType(ions), source="synthetic formal atom")
     with pytest.raises(ValueError, match="cannot map TMAD term"):
         read_tmad_structure_model_atom(path, formal)
-    enlarged = read_tmad_structure_model_atom(
-        path, formal, allow_unmapped_nlte_terms=True
-    )
-    assert enlarged.levels_per_charge[2] == 2
-    assert ("C", 2, 2) not in enlarged.formal_level_mapping
 
 
 def test_reduced_atom_grid_resolves_opacity_project_fit_knots(tmp_path: Path):

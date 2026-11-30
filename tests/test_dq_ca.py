@@ -17,9 +17,9 @@ from wd_spectra.carbon_molecular import read_c2_cross_section_table
 def pair(tmp_path_factory):
     root=Path(__file__).parent/'data/dq_regressions'
     params=json.loads((root/'manifest.json').read_text())['parameters']
-    data=ModelData.default();output=tmp_path_factory.mktemp('ca')
-    on=make_material(DQConfig(**params),data,output)
-    off=make_material(DQConfig(**params,include_c2_ca=False),data,output)
+    data=ModelData.default()
+    on=make_material(DQConfig(**params),data)
+    off=make_material(DQConfig(**params,include_c2_ca=False),data)
     with np.load(root/'j1235-fixed.npz',allow_pickle=False) as z:
         seed=gray_helium_atmosphere(params['effective_temperature'],params['logg'],n_depth=len(z['temperature']))
         state=replace(seed,**{k:z[k].copy() for k in
@@ -50,8 +50,8 @@ def test_default_and_diagnostic_switch(pair):
     on,off,state=pair
     assert DQConfig().include_c2_ca is True
     assert on.ca_table is not None and off.ca_table is None
-    assert on.experiment_metadata['c2_ca_included'] is True
-    assert off.experiment_metadata['c2_ca_included'] is False
+    assert on.physics_metadata['c2_ca_included'] is True
+    assert off.physics_metadata['c2_ca_included'] is False
     with pytest.raises(ValueError,match='boolean'):
         validate_config(DQConfig(include_c2_ca='False'))
     a,c,n=on.chemistry(state);b,d,m=off.chemistry(state)
@@ -67,8 +67,6 @@ def test_default_and_diagnostic_switch(pair):
     actual=on.absorption(state,w)
     np.testing.assert_allclose(actual,expected,rtol=3e-15,atol=1e-30)
     assert np.any(actual>original)
-    np.testing.assert_array_equal(on.absorption(state,w,include_c2=False),off.absorption(state,w,include_c2=False))
-    np.testing.assert_array_equal(on.absorption(state,w,structure=True),actual)
     np.testing.assert_allclose(np.concatenate([on.absorption(state,q) for q in np.array_split(w,3)]),actual,rtol=2e-12)
 
 

@@ -96,7 +96,7 @@ def test_public_configs_and_selection():
     for config, workflow in ((DOConfig(), 'do'), (DAOConfig(), 'dao')):
         validate_config(config)
         selected = select_physics(config)
-        assert selected.workflow == workflow and selected.experimental
+        assert selected.workflow == workflow and not selected.in_development
     for kwargs in ({'population_tolerance': np.nan}, {'maximum_helium_ii_level': True},
                    {'population_maximum_iterations': 0}, {'effective_temperature': -1}):
         with pytest.raises(ValueError):
@@ -113,7 +113,6 @@ def test_expanded_hydrogen_atom_retains_planck_limit_and_conservation(atom):
     a = gray_hydrogen_helium_atmosphere(40204., 7.82, 6., n_depth=5)
     state = atom._rate_state(a)
     assert state.hydrogen.metadata['ccc_maximum_level']==atom.collision_data.maximum_level
-    assert state.hydrogen.metadata['merged_collision_closure'] is None
     assert 'Mihalas' in state.hydrogen.metadata['collision_closure']
     actual, reference = population_arrays(state)
     np.testing.assert_allclose(actual/reference, 1., rtol=2e-9)

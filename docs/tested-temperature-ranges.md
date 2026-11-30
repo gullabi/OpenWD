@@ -73,10 +73,10 @@ See the [DQ guide](models/DQ.md). Each DQ run must also pass the independent
 | Points | Settings | Evidence |
 | --- | --- | --- |
 | J1235: 9347/8.041, log N(C)/N(He) = −4.107 | standard | Canary `dq-j1235` |
-| 23 DQs, 5786–9347 K, Koester & Kepler (2019) parameters | standard; also `swan_helium_broadening="exomol-weisskopf"` | Cold starts, all converged; compared with SDSS |
+| J1235, J0916, J0940, J0929, J1225, J1201: 5953–9347 K, Koester & Kepler (2019) parameters | standard | Cold starts, all converged; compared with SDSS |
 
-The spectra agree well with SDSS above about 7000 K and acceptably down to
-6300 K. Cooler DQs and peculiar DQs are converged but not reproduced (see the
+The spectra agree well with SDSS above about 7000 K. Below that the Swan
+bands are too deep, and peculiar DQs are not reproduced (see the
 [DQ guide](models/DQ.md#validation)).
 
 ## DO and DAO

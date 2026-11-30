@@ -13,9 +13,8 @@ from wd_spectra.opacity import (
 from wd_spectra.quasimolecular import (
     ALLARD_TEMPERATURE_GRID_FILES,
     AllardUnifiedLymanTable,
-    AllardNeutralLymanAlphaTable,
+    AllardHydrogenLineTable,
     read_allard_hydrogen_line_profile,
-    read_allard_neutral_lyman_alpha_profile,
     read_allard_temperature_dependent_tables,
     read_allard_tlusty205_tables,
 )
@@ -44,7 +43,7 @@ def _write_synthetic_allard_table(
 def test_allard_synspec_reader_reproduces_five_term_density_expansion(tmp_path):
     path = tmp_path / "alpha_10000.dat"
     _write_synthetic_allard_table(path, 1.0)
-    profile = read_allard_neutral_lyman_alpha_profile(path, 10_000.0)
+    profile = read_allard_hydrogen_line_profile(path, lower_level=1, upper_level=2, temperature_K=10_000.0)
 
     cross_section = profile.profile_cross_section(
         np.array([1210.0, 1275.0]),
@@ -123,9 +122,9 @@ def test_allard_temperature_grid_interpolates_in_log_temperature(tmp_path):
     high_path = tmp_path / "alpha_20000.dat"
     _write_synthetic_allard_table(low_path, 1.0)
     _write_synthetic_allard_table(high_path, 3.0)
-    low = read_allard_neutral_lyman_alpha_profile(low_path, 10_000.0)
-    high = read_allard_neutral_lyman_alpha_profile(high_path, 20_000.0)
-    table = AllardNeutralLymanAlphaTable((low, high))
+    low = read_allard_hydrogen_line_profile(low_path, lower_level=1, upper_level=2, temperature_K=10_000.0)
+    high = read_allard_hydrogen_line_profile(high_path, lower_level=1, upper_level=2, temperature_K=20_000.0)
+    table = AllardHydrogenLineTable((low, high))
     wavelength = np.array([1220.0])
     neutral = np.array([1.0e17])
     proton = np.array([1.0e17])
@@ -155,9 +154,9 @@ def test_allard_temperature_grid_interpolates_finite_volume_weight(tmp_path):
         neutral_excluded_volume=0.06,
         proton_excluded_volume=0.09,
     )
-    low = read_allard_neutral_lyman_alpha_profile(low_path, 10_000.0)
-    high = read_allard_neutral_lyman_alpha_profile(high_path, 20_000.0)
-    table = AllardNeutralLymanAlphaTable((low, high))
+    low = read_allard_hydrogen_line_profile(low_path, lower_level=1, upper_level=2, temperature_K=10_000.0)
+    high = read_allard_hydrogen_line_profile(high_path, lower_level=1, upper_level=2, temperature_K=20_000.0)
+    table = AllardHydrogenLineTable((low, high))
     neutral = np.array([2.0e17])
     proton = np.array([1.0e18])
 
@@ -176,11 +175,11 @@ def test_allard_temperature_grid_vectorizes_one_exact_profile_over_depth(tmp_pat
     high_path = tmp_path / "alpha_20000.dat"
     _write_synthetic_allard_table(low_path, 1.0)
     _write_synthetic_allard_table(high_path, 3.0)
-    low = read_allard_neutral_lyman_alpha_profile(low_path, 10_000.0)
-    table = AllardNeutralLymanAlphaTable(
+    low = read_allard_hydrogen_line_profile(low_path, lower_level=1, upper_level=2, temperature_K=10_000.0)
+    table = AllardHydrogenLineTable(
         (
             low,
-            read_allard_neutral_lyman_alpha_profile(high_path, 20_000.0),
+            read_allard_hydrogen_line_profile(high_path, lower_level=1, upper_level=2, temperature_K=20_000.0),
         )
     )
     wavelength = np.array([1210.0, 1275.0, 1400.0])
@@ -220,10 +219,10 @@ def test_allard_default_temperature_selection_uses_one_nearest_profile(tmp_path)
     high_path = tmp_path / "alpha_20000.dat"
     _write_synthetic_allard_table(low_path, 1.0)
     _write_synthetic_allard_table(high_path, 3.0)
-    table = AllardNeutralLymanAlphaTable(
+    table = AllardHydrogenLineTable(
         (
-            read_allard_neutral_lyman_alpha_profile(low_path, 9_000.0),
-            read_allard_neutral_lyman_alpha_profile(high_path, 20_000.0),
+            read_allard_hydrogen_line_profile(low_path, lower_level=1, upper_level=2, temperature_K=9_000.0),
+            read_allard_hydrogen_line_profile(high_path, lower_level=1, upper_level=2, temperature_K=20_000.0),
         )
     )
     atmosphere = gray_hydrogen_atmosphere(10_000.0, 8.0, n_depth=12)
@@ -234,7 +233,7 @@ def test_allard_default_temperature_selection_uses_one_nearest_profile(tmp_path)
 def test_allard_lyman_alpha_red_tail_matches_synspec_power_law(tmp_path):
     path = tmp_path / "alpha.dat"
     _write_synthetic_allard_table(path, 1.0)
-    profile = read_allard_neutral_lyman_alpha_profile(path, 10_000.0)
+    profile = read_allard_hydrogen_line_profile(path, lower_level=1, upper_level=2, temperature_K=10_000.0)
     wavelength = np.array([1400.0, 1500.0])
     cross_section = profile.profile_cross_section(
         wavelength,
@@ -253,7 +252,7 @@ def test_allard_lyman_alpha_red_tail_matches_synspec_power_law(tmp_path):
 def test_allard_table_edge_taper_smoothly_restores_stark_wing(tmp_path):
     path = tmp_path / "laquasi.dat"
     _write_synthetic_allard_table(path, 1.0)
-    line_table = AllardNeutralLymanAlphaTable(
+    line_table = AllardHydrogenLineTable(
         (
             read_allard_hydrogen_line_profile(
                 path, lower_level=1, upper_level=2
@@ -278,7 +277,7 @@ def test_allard_table_edge_taper_smoothly_restores_stark_wing(tmp_path):
 def test_allard_combination_is_half_stark_plus_unified_profile(tmp_path):
     path = tmp_path / "laquasi.dat"
     _write_synthetic_allard_table(path, 1.0)
-    line_table = AllardNeutralLymanAlphaTable(
+    line_table = AllardHydrogenLineTable(
         (read_allard_hydrogen_line_profile(path, lower_level=1, upper_level=2),)
     )
     allard = AllardUnifiedLymanTable(

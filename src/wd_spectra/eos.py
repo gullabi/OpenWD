@@ -1,10 +1,10 @@
 """Equations of state used by the atmosphere solver.
 
-The ideal ground-state Saha solution is retained as a compact regression
-reference.  The atmosphere calculations use chemical-picture H, He, and
-homogeneous atomic H/He equations of state in which the same Hummer--Mihalas
-occupation probabilities determine the internal partition functions,
-ionization balance, and bound-level populations.
+The atmosphere calculations use chemical-picture H, He, and homogeneous
+H/He equations of state in which the same Hummer--Mihalas occupation
+probabilities determine the internal partition functions, ionization
+balance, and bound-level populations.  The hydrogen EOS optionally includes
+H2, H2+, H- and H3+; the mixed H/He EOS includes HeH+.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ HM_MAX_BOUND_LEVEL = 40
 # (Bergeron 1991; Tremblay et al. 2010), the same value already used for
 # helium and for hydrogen in mixed H/He atmospheres.  Against SPY/UVES
 # profiles it strengthens the cool-DA (6.4-8.6 kK) Hgamma/Hdelta cores toward
-# the data; above about 9 kK the change is small (2026-10-27 audit).
+# the data relative to scale=1; above about 9 kK the difference is small.
 HM_NEUTRAL_HYDROGEN_RADIUS_SCALE = 0.5
 HM_HELIUM_NEUTRAL_RADIUS_SCALE = 0.5
 
@@ -65,8 +65,7 @@ class HydrogenLTEState:
 
     Number densities are in cm^-3 and mass density is in g cm^-3.
     ``hydrogen_nuclei_density`` counts nuclei in every atomic and molecular
-    species.  Molecular densities are ``None`` for the atomic-only control
-    EOS retained for reproducible validation.
+    species.  Molecular densities are ``None`` for the atomic-only EOS.
     """
 
     mass_density: FloatArray
@@ -1193,39 +1192,6 @@ def hummer_mihalas_hydrogen_thermodynamics(
     )
 
 
-def ideal_hydrogen_lte(temperature: ArrayLike, gas_pressure: ArrayLike) -> HydrogenLTEState:
-    """Solve the ideal pure-hydrogen Saha equation at fixed gas pressure.
-
-    The analytic pressure-form solution avoids a nonlinear root solve.  If
-    ``x = n_p / (n_H + n_p)`` and ``N = P / kT``, then
-    ``x**2 = S / (N + S)`` and ``n_nuclei = N / (1 + x)``.
-    Inputs broadcast according to NumPy rules.
-    """
-
-    temperature, gas_pressure = np.broadcast_arrays(
-        np.asarray(temperature, dtype=np.float64),
-        np.asarray(gas_pressure, dtype=np.float64),
-    )
-    if np.any(~np.isfinite(gas_pressure)) or np.any(gas_pressure <= 0.0):
-        raise ValueError("gas_pressure must contain finite positive values")
-
-    saha = hydrogen_saha_constant(temperature)
-    particle_density = gas_pressure / (BOLTZMANN * temperature)
-    ionization_fraction = np.sqrt(saha / (particle_density + saha))
-    nuclei_density = particle_density / (1.0 + ionization_fraction)
-    proton_density = ionization_fraction * nuclei_density
-    neutral_density = nuclei_density - proton_density
-
-    return HydrogenLTEState(
-        mass_density=np.asarray(HYDROGEN_MASS * nuclei_density),
-        hydrogen_nuclei_density=np.asarray(nuclei_density),
-        neutral_h_density=np.asarray(neutral_density),
-        proton_density=np.asarray(proton_density),
-        electron_density=np.asarray(proton_density),
-        ionization_fraction=np.asarray(ionization_fraction),
-    )
-
-
 # NIST ASD term energies for the lower states of the optical He I spectrum.
 # The triplet-P energy is statistical-weight averaged over J=0,1,2.  The
 # first entry is the 1s^2 ground state.  Statistical weights are for complete
@@ -1999,9 +1965,8 @@ def _hydrogen_helium_number_fractions(
     return hydrogen_fraction, helium_fraction
 
 
-# Include H+ + He <-> HeH+ in the homogeneous atomic and molecular H/He EOS
-# when a caller does not choose explicitly (default since 2026-11-18; False
-# restores the earlier chemistry exactly).
+# The homogeneous atomic and molecular H/He EOS include H+ + He <-> HeH+
+# unless a caller excludes it.
 MIXED_HELIUM_HYDRIDE_ION_DEFAULT = True
 
 
@@ -2014,15 +1979,15 @@ def hummer_mihalas_hydrogen_helium_lte(
     hydrogen_neutral_radius_scale: float = 0.5,
     helium_neutral_radius_scale: float = HM_HELIUM_NEUTRAL_RADIUS_SCALE,
     correlated_microfields: bool = True,
-    include_helium_hydride_ion: bool | None = None,
+    include_helium_hydride_ion: bool = MIXED_HELIUM_HYDRIDE_ION_DEFAULT,
 ) -> HydrogenHeliumLTEState:
     """Solve a homogeneous atomic H/He occupation-probability EOS.
 
     ``log_hydrogen_to_helium`` is the base-ten nuclei number ratio.  Both
     elements share one electron density, and their neutral hard-sphere
-    occupation probabilities include H and He perturbers.  This first mixed
-    milestone deliberately excludes molecules and dense-fluid corrections;
-    it is intended for warm DAB/DBA atmospheres.
+    occupation probabilities include H and He perturbers.  It excludes
+    molecules (see ``_mixed_molecules``) and dense-fluid corrections; it is
+    intended for warm DAB/DBA atmospheres.
 
     The translational pressure is ``kT (N_H + N_He + n_e)``.  As in the
     established pure-He branch, the hard-sphere term is used to truncate
@@ -2034,8 +1999,6 @@ def hummer_mihalas_hydrogen_helium_lte(
     nucleus.  Its own opacity is not included.
     """
 
-    if include_helium_hydride_ion is None:
-        include_helium_hydride_ion = MIXED_HELIUM_HYDRIDE_ION_DEFAULT
     temperature, gas_pressure, log_ratio = np.broadcast_arrays(
         np.asarray(temperature, dtype=np.float64),
         np.asarray(gas_pressure, dtype=np.float64),

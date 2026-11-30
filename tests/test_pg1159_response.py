@@ -212,7 +212,7 @@ def test_bounded_thermal_proposals_allow_trust_growth_and_require_stationarity()
         return NonlinearEvaluation(jacobian @ (x - root), jacobian if want_jacobian else None, None)
     result = solve_trust_region_newton(np.zeros(2), evaluate,
         step_builder=damped_thermal_direction, merit_function='least-squares',
-        trust_update='legacy', broyden_updates=False, jacobian_refresh_interval=1,
+        broyden_updates=False, jacobian_refresh_interval=1,
         residual_tolerance=1e-10, step_tolerance=1e-8, maximum_iterations=20)
     assert result.converged
     assert max(item.trust_radius for item in result.history) > .04
@@ -544,16 +544,6 @@ def test_provisional_response_can_bound_expensive_population_probes():
     assert metadata["population_response_probe_count"] == 1
     assert metadata["population_response_measured_rank"] == 1
     np.testing.assert_allclose(corrected @ calls[0], actual @ calls[0])
-
-
-def test_population_response_probe_budget_stays_bounded_at_full_nlte():
-    from wd_spectra._pg1159_structure import _population_response_probe_limit
-
-    assert _population_response_probe_limit(0.6) == 1
-    assert _population_response_probe_limit(0.8) == 1
-    assert _population_response_probe_limit(0.9) == 1
-    assert _population_response_probe_limit(1.0, False) == 1
-    assert _population_response_probe_limit(1.0) == 1
 
 
 def test_initializer_handoff_uses_physical_metrics_not_transformed_residual():

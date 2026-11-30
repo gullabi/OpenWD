@@ -1,4 +1,12 @@
-"""Local mixing-length convection for one-dimensional stellar atmospheres."""
+"""Local ML2 mixing-length convection for one-dimensional atmospheres.
+
+The ML2 closure follows equations (1)--(5) of Bergeron, Wesemael & Fontaine
+(1992), including their optically thin-cell correction (``a=1``, ``b=2``,
+``c=16``). Every function takes the EOS derivatives from the caller, so the
+hydrogen, helium, mixed and carbon/oxygen atmospheres share one copy of the
+convection equations. The atmosphere-structure solver in
+:mod:`wd_spectra.adaptive_structure` evaluates them on interfaces.
+"""
 
 from __future__ import annotations
 
@@ -8,11 +16,6 @@ from typing import Callable
 
 from .atmosphere import Atmosphere
 from .constants import STEFAN_BOLTZMANN
-from .eos import (
-    hummer_mihalas_helium_thermodynamics,
-    hummer_mihalas_hydrogen_helium_thermodynamics,
-    hummer_mihalas_hydrogen_thermodynamics,
-)
 
 
 FloatArray = NDArray[np.float64]
@@ -113,80 +116,6 @@ def _ml2_local_coefficients_from_thermodynamics(
         * np.sqrt(gravity * expansion / pressure_scale_height)
     )
     return adiabatic_gradient, radiative_loss, flux_coefficient
-
-
-def _ml2_local_coefficients(
-    atmosphere: Atmosphere,
-    rosseland_opacity: ArrayLike,
-    mixing_length_alpha: float,
-) -> tuple[FloatArray, FloatArray, FloatArray]:
-    """Return the adiabatic gradient and the local ML2 B and C factors."""
-
-    if not np.isfinite(mixing_length_alpha) or mixing_length_alpha <= 0.0:
-        raise ValueError("mixing_length_alpha must be finite and positive")
-    opacity = np.broadcast_to(
-        np.asarray(rosseland_opacity, dtype=np.float64),
-        atmosphere.temperature.shape,
-    )
-    if np.any(~np.isfinite(opacity)) or np.any(opacity <= 0.0):
-        raise ValueError("rosseland_opacity must contain finite positive values")
-
-    temperature = atmosphere.temperature
-    pressure = atmosphere.gas_pressure
-    if (
-        atmosphere.hydrogen_lte_state is not None
-        and atmosphere.helium_lte_state is not None
-    ):
-        hydrogen = atmosphere.hydrogen_lte_state
-        helium = atmosphere.helium_lte_state
-        log_hydrogen_to_helium = np.log10(
-            hydrogen.hydrogen_nuclei_density
-            / np.maximum(
-                helium.helium_nuclei_density, np.finfo(np.float64).tiny
-            )
-        )
-        thermodynamics = hummer_mihalas_hydrogen_helium_thermodynamics(
-            temperature,
-            pressure,
-            log_hydrogen_to_helium,
-            hydrogen_neutral_radius_scale=hydrogen.neutral_radius_scale,
-            helium_neutral_radius_scale=helium.neutral_radius_scale,
-            correlated_microfields=(
-                hydrogen.microfield_model == "qmhd"
-                and helium.microfield_model == "qmhd"
-            ),
-        )
-    elif atmosphere.helium_lte_state is not None:
-        thermodynamics = hummer_mihalas_helium_thermodynamics(
-            temperature,
-            pressure,
-            neutral_radius_scale=atmosphere.helium_lte_state.neutral_radius_scale,
-            correlated_microfields=(
-                atmosphere.helium_lte_state.microfield_model == "qmhd"
-            ),
-        )
-    else:
-        thermodynamics = hummer_mihalas_hydrogen_thermodynamics(
-            temperature,
-            pressure,
-            correlated_microfields=(
-                atmosphere.hydrogen_lte_state is not None
-                and atmosphere.hydrogen_lte_state.microfield_model == "qmhd"
-            ),
-            include_molecules=(
-                atmosphere.hydrogen_lte_state is not None
-                and atmosphere.hydrogen_lte_state.molecular_hydrogen_density
-                is not None
-            ),
-        )
-    return _ml2_local_coefficients_from_thermodynamics(
-        atmosphere,
-        opacity,
-        thermodynamics.specific_heat_constant_pressure,
-        thermodynamics.density_temperature_derivative,
-        thermodynamics.adiabatic_temperature_gradient,
-        mixing_length_alpha,
-    )
 
 
 def ml2_convective_flux_for_gradient_from_thermodynamics(
@@ -321,7 +250,12 @@ def ml2_temperature_gradient_for_flux_from_thermodynamics(
     mixing_length_alpha: float = 1.25,
     coefficient_function: ML2CoefficientFunction | None = None,
 ) -> FloatArray:
-    """Invert the local ML2 closure for an externally supplied EOS."""
+    r"""Invert the local ML2 closure for an externally supplied EOS.
+
+    If ``y`` is the element/environment temperature contrast, ML2 gives
+    ``F_conv = C y**3`` and ``nabla = nabla_ad + B*y + y**2``; this is the
+    analytic inverse for a requested convective flux.
+    """
 
     requested_flux = np.broadcast_to(
         np.asarray(convective_flux, dtype=np.float64),
@@ -449,113 +383,3 @@ def ml2_temperature_gradient_for_total_flux_from_thermodynamics(
         lower = np.where(below, middle, lower)
         upper = np.where(below, upper, middle)
     return 0.5 * (lower + upper)
-
-
-def ml2_convective_flux(
-    atmosphere: Atmosphere,
-    rosseland_opacity: ArrayLike,
-    *,
-    mixing_length_alpha: float = 0.7,
-) -> FloatArray:
-    r"""Return the local ML2 convective flux in ``erg cm^-2 s^-1``.
-
-    This implements equations (1)--(5) of Bergeron, Wesemael & Fontaine
-    (1992), including their optically thin-cell correction.  ML2 has
-    ``a=1``, ``b=2``, and ``c=16``; the Koester DA grid currently uses
-    :math:`\ell/H_P=0.7`.
-    """
-
-    stored_gradient = atmosphere.metadata.get(
-        "nonlocal_log_temperature_pressure_gradient"
-    )
-    if stored_gradient is None:
-        actual_gradient = np.gradient(
-            np.log(atmosphere.temperature),
-            np.log(atmosphere.gas_pressure),
-            edge_order=2,
-        )
-    else:
-        actual_gradient = np.broadcast_to(
-            np.asarray(stored_gradient, dtype=np.float64),
-            atmosphere.temperature.shape,
-        )
-    return ml2_convective_flux_for_gradient(
-        atmosphere,
-        rosseland_opacity,
-        actual_gradient,
-        mixing_length_alpha=mixing_length_alpha,
-    )
-
-
-def ml2_convective_flux_for_gradient(
-    atmosphere: Atmosphere,
-    rosseland_opacity: ArrayLike,
-    temperature_gradient: ArrayLike,
-    *,
-    mixing_length_alpha: float = 0.7,
-) -> FloatArray:
-    """Return ML2 flux for supplied ``d ln(T) / d ln(P)`` values.
-
-    The leading dimensions of ``temperature_gradient`` are broadcast over
-    the atmosphere depth dimension.  This supports a cheap local line search
-    over several proposed gradient corrections without repeating the EOS or
-    opacity calculation for every trial.
-    """
-
-    gradient = np.asarray(temperature_gradient, dtype=np.float64)
-    if gradient.shape[-1:] != atmosphere.temperature.shape:
-        raise ValueError(
-            "temperature_gradient must end with the atmosphere depth dimension"
-        )
-    if np.any(~np.isfinite(gradient)):
-        raise ValueError("temperature_gradient must contain finite values")
-    adiabatic_gradient, radiative_loss, flux_coefficient = (
-        _ml2_local_coefficients(
-            atmosphere, rosseland_opacity, mixing_length_alpha
-        )
-    )
-    superadiabatic_excess = np.maximum(
-        gradient - adiabatic_gradient, 0.0
-    )
-
-    element_environment_difference, _ = _ml2_contrast_and_root(
-        superadiabatic_excess, radiative_loss,
-    )
-    flux = flux_coefficient * element_environment_difference**3
-    return np.where(superadiabatic_excess > 0.0, flux, 0.0)
-
-
-def ml2_temperature_gradient_for_flux(
-    atmosphere: Atmosphere,
-    rosseland_opacity: ArrayLike,
-    convective_flux: ArrayLike,
-    *,
-    mixing_length_alpha: float = 0.7,
-) -> FloatArray:
-    r"""Invert the local ML2 equations for a requested convective flux.
-
-    If :math:`y=(\nabla-\nabla')^{1/2}`, equations (1)--(3) give
-    ``F_conv = C y**3`` and
-    ``nabla = nabla_ad + B*y + y**2``.  This analytic inverse is useful for
-    stable flux correction in a full radiative-transfer atmosphere.
-    """
-
-    requested_flux = np.broadcast_to(
-        np.asarray(convective_flux, dtype=np.float64),
-        atmosphere.temperature.shape,
-    )
-    if np.any(~np.isfinite(requested_flux)) or np.any(requested_flux < 0.0):
-        raise ValueError("convective_flux must contain finite non-negative values")
-    adiabatic_gradient, radiative_loss, flux_coefficient = (
-        _ml2_local_coefficients(
-            atmosphere, rosseland_opacity, mixing_length_alpha
-        )
-    )
-    element_environment_difference = np.cbrt(
-        requested_flux / flux_coefficient
-    )
-    return (
-        adiabatic_gradient
-        + radiative_loss * element_environment_difference
-        + element_environment_difference**2
-    )

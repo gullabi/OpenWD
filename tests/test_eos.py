@@ -15,14 +15,47 @@ from wd_spectra.eos import (
     hummer_mihalas_hydrogen_helium_thermodynamics,
     hummer_mihalas_hydrogen_lte,
     hummer_mihalas_hydrogen_thermodynamics,
-    ideal_hydrogen_lte,
+    HydrogenLTEState,
     hydrogen_saha_constant,
 )
-from wd_spectra.constants import BOLTZMANN, BOHR_RADIUS, PI
+from wd_spectra.constants import BOLTZMANN, BOHR_RADIUS, HYDROGEN_MASS, PI
 from wd_spectra.molecules import (
     molecular_hydrogen_dissociation_constant,
     molecular_hydrogen_ion_dissociation_constant,
 )
+
+
+def ideal_hydrogen_lte(temperature, gas_pressure):
+    """Solve the ideal pure-hydrogen Saha equation at fixed gas pressure.
+
+    The analytic pressure-form solution avoids a nonlinear root solve.  If
+    ``x = n_p / (n_H + n_p)`` and ``N = P / kT``, then
+    ``x**2 = S / (N + S)`` and ``n_nuclei = N / (1 + x)``.
+    Inputs broadcast according to NumPy rules.
+    """
+
+    temperature, gas_pressure = np.broadcast_arrays(
+        np.asarray(temperature, dtype=np.float64),
+        np.asarray(gas_pressure, dtype=np.float64),
+    )
+    if np.any(~np.isfinite(gas_pressure)) or np.any(gas_pressure <= 0.0):
+        raise ValueError("gas_pressure must contain finite positive values")
+
+    saha = hydrogen_saha_constant(temperature)
+    particle_density = gas_pressure / (BOLTZMANN * temperature)
+    ionization_fraction = np.sqrt(saha / (particle_density + saha))
+    nuclei_density = particle_density / (1.0 + ionization_fraction)
+    proton_density = ionization_fraction * nuclei_density
+    neutral_density = nuclei_density - proton_density
+
+    return HydrogenLTEState(
+        mass_density=np.asarray(HYDROGEN_MASS * nuclei_density),
+        hydrogen_nuclei_density=np.asarray(nuclei_density),
+        neutral_h_density=np.asarray(neutral_density),
+        proton_density=np.asarray(proton_density),
+        electron_density=np.asarray(proton_density),
+        ionization_fraction=np.asarray(ionization_fraction),
+    )
 
 
 def test_hydrogen_eos_conserves_charge_particles_and_pressure():

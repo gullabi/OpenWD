@@ -1,4 +1,4 @@
-"""Bounded, exact-local-state opacity reuse for the isolated DQ experiment.
+"""Bounded reuse of DQ opacity columns for exactly repeated layer states.
 
 Every constitutive state field enters the key. No rounded temperatures,
 densities, wavelength shifts, or interpolated cached opacities are used.
@@ -43,9 +43,9 @@ class ExactLayerOpacityCache:
         self.grids = OrderedDict()
         self.evaluated_columns = self.reused_columns = 0
 
-    def evaluate(self, a, carbon, c2, wave, include_c2, compute):
+    def evaluate(self, a, carbon, c2, wave, compute):
         w = np.asarray(wave, dtype=float)
-        key = (identity(w), bool(include_c2))
+        key = identity(w)
         if key not in self.grids:
             self.grids[key] = OrderedDict()
         self.grids.move_to_end(key)
@@ -70,7 +70,7 @@ class ExactLayerOpacityCache:
         if missing:
             aa = subset(a, missing, a.n_depth)
             cc = subset(carbon, missing, a.n_depth, -1)
-            values = compute(aa, cc, c2[missing], w, include_c2=include_c2)
+            values = compute(aa, cc, c2[missing], w)
             self.evaluated_columns += len(missing)
             for k, j in enumerate(missing):
                 out[:, j] = values[:, k]

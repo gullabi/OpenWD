@@ -12,7 +12,9 @@ unchanged frozen structure from `../spectral_regressions`, `../daz_regressions`,
 forbidden, and compares it with the file here at the test's tolerance. Only
 current default physics is checked; superseded approvals and the scripts and
 manifests that recorded each physics change are in git history (removed
-2026-10-29). The last approvals were the 2026-10-27 Montreal neutral-hydrogen
+2026-10-29). The `research/capture_*_controls.py` scripts named below were
+removed after their controls were frozen; they are in git history at commit
+e631345. The last approvals were the 2026-10-27 Montreal neutral-hydrogen
 defaults (`da-3000`, `da-4000`, `da-5000`), combined with full hydrogen
 dissolution on 2026-10-28 for every other hydrogen-bearing case; `db-22000`
 dates from the 2026-10-01 flux-conserving numerics. On 2026-11-10 `da-3000`,
@@ -27,6 +29,9 @@ neutral-impact Lorentz convolution, at most 0.26%) and `dah-default-j1018+0111`,
 `-j1254+5612`, `-j1351+5419` and `-j2247+1456` (Rohrmann RWA n=7, l=6
 photoionization coefficient, at most 8e-5);
 `research/capture_audit_fix_controls.py` wrote them.
+`dah-cyclotron-off-300mg` (2026-11-26, `tests/test_dah_cyclotron.py`) is Stokes I and V of a
+uniform 300 MG field on a gray 17 kK atmosphere, written by fork main 3b71c0e before
+`include_cyclotron_absorption` existed; the option off must reproduce it.
 
 When the audit fixes were rebased onto the cool-hydrogen revision on
 2026-11-11, `da-5000` was synthesized with both changes on its unchanged

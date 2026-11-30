@@ -77,16 +77,14 @@ _ALLARD_TLUSTY205_LINE_NORMALIZATION = {
 }
 
 @dataclass(frozen=True)
-class AllardNeutralLymanAlphaProfile:
+class AllardHydrogenLineProfile:
     """One SYNSPEC-format unified H--H/H--H+ density-expansion table.
 
     Each wavelength row contains the first- and second-order neutral-H and
     proton coefficients plus their mixed term.  The header normalization and
     excluded-volume factors follow ``GETLAL``/``ALLARD`` in SYNSPEC 49.
-
-    The historical class name is retained for API compatibility, but
-    ``lower_level`` and ``upper_level`` allow the same exact implementation to
-    represent the standard Lyalpha, Lybeta, and Lygamma files.
+    ``lower_level`` and ``upper_level`` identify the line: the standard
+    Lyalpha, Lybeta and Lygamma files share this format.
     """
 
     temperature_K: float | None
@@ -243,10 +241,10 @@ class AllardNeutralLymanAlphaProfile:
 
 
 @dataclass(frozen=True)
-class AllardNeutralLymanAlphaTable:
+class AllardHydrogenLineTable:
     """Temperature grid for one SYNSPEC-format unified Lyman line."""
 
-    profiles: tuple[AllardNeutralLymanAlphaProfile, ...]
+    profiles: tuple[AllardHydrogenLineProfile, ...]
 
     def __post_init__(self) -> None:
         if not self.profiles:
@@ -390,7 +388,7 @@ class AllardNeutralLymanAlphaTable:
 class AllardUnifiedLymanTable:
     """Standard unified Lyalpha--Lygamma tables used by TLUSTY205."""
 
-    lines: dict[tuple[int, int], AllardNeutralLymanAlphaTable]
+    lines: dict[tuple[int, int], AllardHydrogenLineTable]
     source_directory: Path
     source_sha256: dict[tuple[int, int], str]
 
@@ -403,7 +401,7 @@ class AllardUnifiedLymanTable:
 
     def __getitem__(
         self, transition: tuple[int, int]
-    ) -> AllardNeutralLymanAlphaTable:
+    ) -> AllardHydrogenLineTable:
         return self.lines[transition]
 
 
@@ -421,7 +419,7 @@ def read_allard_hydrogen_line_profile(
     lower_level: int,
     upper_level: int,
     temperature_K: float | None = None,
-) -> AllardNeutralLymanAlphaProfile:
+) -> AllardHydrogenLineProfile:
     """Read one fixed- or specified-temperature Allard/Koester table."""
 
     transition = (int(lower_level), int(upper_level))
@@ -435,20 +433,6 @@ def read_allard_hydrogen_line_profile(
     )
 
 
-def read_allard_neutral_lyman_alpha_profile(
-    path: str | Path,
-    temperature_K: float,
-) -> AllardNeutralLymanAlphaProfile:
-    """Read one Allard/Koester unified Lyalpha table in SYNSPEC format."""
-
-    return read_allard_hydrogen_line_profile(
-        path,
-        lower_level=1,
-        upper_level=2,
-        temperature_K=temperature_K,
-    )
-
-
 def _read_allard_hydrogen_line_profile(
     path: str | Path,
     *,
@@ -456,7 +440,7 @@ def _read_allard_hydrogen_line_profile(
     upper_level: int,
     temperature_K: float | None,
     expected_row_count_if_header_mismatches: int | None = None,
-) -> AllardNeutralLymanAlphaProfile:
+) -> AllardHydrogenLineProfile:
     """Implementation shared by the public line-specific readers."""
 
     path = Path(path)
@@ -489,7 +473,7 @@ def _read_allard_hydrogen_line_profile(
     values = np.asarray(rows, dtype=np.float64)
     order = np.argsort(values[:, 0])
     values = values[order]
-    return AllardNeutralLymanAlphaProfile(
+    return AllardHydrogenLineProfile(
         temperature_K=(None if temperature_K is None else float(temperature_K)),
         wavelength_angstrom=values[:, 0],
         expansion_coefficients=values[:, 1:],
@@ -515,7 +499,7 @@ def read_allard_tlusty205_tables(
     """
 
     directory = Path(directory)
-    lines: dict[tuple[int, int], AllardNeutralLymanAlphaTable] = {}
+    lines: dict[tuple[int, int], AllardHydrogenLineTable] = {}
     source_sha256: dict[tuple[int, int], str] = {}
     for transition, filename in ALLARD_TLUSTY205_FILES.items():
         path = directory / filename
@@ -531,7 +515,7 @@ def read_allard_tlusty205_tables(
             lower_level=transition[0],
             upper_level=transition[1],
         )
-        lines[transition] = AllardNeutralLymanAlphaTable((profile,))
+        lines[transition] = AllardHydrogenLineTable((profile,))
         source_sha256[transition] = actual_sha256
     return AllardUnifiedLymanTable(
         lines=lines,
@@ -555,10 +539,10 @@ def read_allard_temperature_dependent_tables(
     """
 
     directory = Path(directory)
-    lines: dict[tuple[int, int], AllardNeutralLymanAlphaTable] = {}
+    lines: dict[tuple[int, int], AllardHydrogenLineTable] = {}
     source_sha256: dict[tuple[int, int], str] = {}
     for transition, files_by_temperature in ALLARD_TEMPERATURE_GRID_FILES.items():
-        profiles: list[AllardNeutralLymanAlphaProfile] = []
+        profiles: list[AllardHydrogenLineProfile] = []
         hashes: list[str] = []
         for temperature, relative_path in sorted(files_by_temperature.items()):
             path = directory / relative_path
@@ -587,7 +571,7 @@ def read_allard_temperature_dependent_tables(
                 )
             )
             hashes.append(actual_sha256)
-        lines[transition] = AllardNeutralLymanAlphaTable(tuple(profiles))
+        lines[transition] = AllardHydrogenLineTable(tuple(profiles))
         source_sha256[transition] = hashlib.sha256(
             "\n".join(hashes).encode("ascii")
         ).hexdigest()

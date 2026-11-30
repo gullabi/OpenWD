@@ -17,7 +17,6 @@ from .eos import (
     hummer_mihalas_helium_lte_with_reos3,
     hummer_mihalas_hydrogen_helium_lte,
     hummer_mihalas_hydrogen_lte,
-    ideal_hydrogen_lte,
 )
 
 if TYPE_CHECKING:
@@ -26,13 +25,11 @@ if TYPE_CHECKING:
     from .metals import (
         AtomicDatabase,
         CaIHeProfileTable,
-        CaIIHeProfileTable,
         MgHeRedWingTable,
-        MgIIHeProfileTable,
+        UnifiedIonicHeProfileGrid,
         VernerPhotoionizationDatabase,
     )
     from .molecules import H2H2CollisionInducedAbsorptionTable
-    from .hydrogen_self import BarklemSelfBroadeningTable
     from .quasimolecular import AllardUnifiedLymanTable
 
 
@@ -179,7 +176,7 @@ def _solve_bracketed_log_root(
     pressure increment.  Its residual is nearly linear there, so bisection's
     fixed 45 opacity evaluations are unnecessarily expensive.  Secant steps
     converge rapidly, while the retained sign-changing bracket makes the
-    solve as robust as the former bisection.
+    solve as robust as bisection.
     """
 
     function = residual  # Keep the hot-loop calls below compact.
@@ -384,6 +381,11 @@ HYDROGEN_INFRARED_LINE_OFFSETS_ANGSTROM = np.asarray(
      1.0, 3.0, 10.0, 30.0, 75.0, 150.0, 300.0),
     dtype=np.float64,
 )
+# Hydrogen structure: Halpha-Hdelta core samples (Angstrom, within +-5 A of
+# each centre) and the Gauss-Legendre order of the Balmer self-broadening
+# convolution in the structure opacity.
+_BALMER_LINE_CORE_STEP_ANGSTROM = 0.10
+_STRUCTURE_BALMER_SELF_BROADENING_QUADRATURE_ORDER = 32
 
 _CONVECTIVE_SEED_LOG_PRESSURE_STEP = 0.02
 _CONVECTIVE_SEED_MAXIMUM_PRESSURE_FACTOR = 1.0e4
@@ -695,7 +697,7 @@ def photosphere_concentrated_optical_depths(
 ) -> FloatArray:
     """Return Rosseland depths, optionally concentrated near the photosphere.
 
-    ``concentration = 0`` gives the historical logarithmically uniform grid.
+    ``concentration = 0`` gives a logarithmically uniform grid.
     Otherwise the point density per ln(tau) is
     ``t(tau) + concentration * exp(-((log10 tau + 0.5) / 1.2)**2)``, where
     ``t`` falls smoothly from 1 below tau ~ 1e-3 to 1/2 in the optically
@@ -1053,7 +1055,6 @@ def helium_continuum_atmosphere(
     metal_abundances: Mapping[str, float] | None = None,
     log_hydrogen_abundance: float | None = None,
     include_dense_helium_metal_ionization: bool = True,
-    include_helium_hydride_ion: bool = True,
     metal_occupation_probability_partitions: bool = False,
     helium_reos3_table: HeliumREOS3Table | None = None,
     depth_concentration: float = 0.0,
@@ -1148,7 +1149,6 @@ def helium_continuum_atmosphere(
                 include_dense_helium_ionization=(
                     include_dense_helium_metal_ionization
                 ),
-                include_helium_hydride_ion=include_helium_hydride_ion,
                 log_hydrogen_abundance=log_hydrogen_abundance,
             )
             point = atmosphere_with_metal_electrons(point, metal_state)
@@ -1234,7 +1234,6 @@ def helium_continuum_atmosphere(
             occupation_probability_partitions=metal_occupation_probability_partitions,
             reference_species="He",
             include_dense_helium_ionization=include_dense_helium_metal_ionization,
-            include_helium_hydride_ion=include_helium_hydride_ion,
             log_hydrogen_abundance=log_hydrogen_abundance,
         )
         provisional = atmosphere_with_metal_electrons(provisional, metal_state)
@@ -1309,14 +1308,9 @@ def radiative_equilibrium_hydrogen_atmosphere(
     include_paschen_lines: bool = True,
     include_brackett_lines: bool = True,
     include_balmer_self_broadening: bool = True,
-    balmer_self_broadening_quadrature_order: int = 32,
     balmer_self_broadening_prescription: str = "barklem",
     balmer_self_broadening_truncation_closure: str = "renormalize",
-    barklem_self_table: BarklemSelfBroadeningTable | None = None,
     include_lyman_lines: bool = True,
-    resolve_balmer_line_cores: bool = True,
-    balmer_line_core_step_angstrom: float = 0.10,
-    resolve_lyman_line_cores: bool | None = None,
     include_series_pseudocontinuum: bool = False,
     correlated_microfields: bool = False,
     include_molecules: bool = False,
@@ -1329,7 +1323,6 @@ def radiative_equilibrium_hydrogen_atmosphere(
     n_angle: int = 3,
     initial_temperature: FloatArray | None = None,
     initial_column_mass: FloatArray | None = None,
-    initial_atmosphere: Atmosphere | None = None,
     metal_database: AtomicDatabase | None = None,
     metal_abundances: Mapping[str, float] | None = None,
     metal_photoionization_database: VernerPhotoionizationDatabase | None = None,
@@ -1367,12 +1360,11 @@ def radiative_equilibrium_hydrogen_atmosphere(
     of cool, high-gravity models.  Narrow Balmer-core points are included in
     the structure grid because omitting them produces an artificially warm
     upper atmosphere and broad, shallow optical cores.  Fine Lyman-core
-    sampling is selected automatically at ``Teff >= 30000 K``.  In that
-    regime it removes a warm bias from the Balmer-core-forming layers without
-    changing the deeper line wings.  It remains off by default below 30000 K
-    because the present strict-LTE solver can develop a neutral-opacity/
-    cooling runaway in cool outer layers.  Pass an explicit boolean to
-    override the automatic choice.
+    sampling is used at ``Teff >= 30000 K``.  In that regime it removes a
+    warm bias from the Balmer-core-forming layers without changing the
+    deeper line wings.  It is not used below 30000 K because the strict-LTE
+    solver can develop a neutral-opacity/cooling runaway in cool outer
+    layers.
 
     When ``metal_database`` and ``metal_abundances`` are supplied, metal
     electron donation, bound--free opacity, and the selected structural metal
@@ -1409,65 +1401,28 @@ def radiative_equilibrium_hydrogen_atmosphere(
         raise ValueError("minimum_metal_oscillator_strength must be positive")
     if maximum_metal_lines is not None and maximum_metal_lines < 1:
         raise ValueError("maximum_metal_lines must be positive or None")
-    if balmer_self_broadening_quadrature_order < 8:
-        raise ValueError(
-            "balmer_self_broadening_quadrature_order must be at least 8"
-        )
-    if (
-        not np.isfinite(balmer_line_core_step_angstrom)
-        or balmer_line_core_step_angstrom <= 0.0
-    ):
-        raise ValueError(
-            "balmer_line_core_step_angstrom must be finite and positive"
-        )
     if mixing_length_alpha is not None and (
         not np.isfinite(mixing_length_alpha) or mixing_length_alpha <= 0.0
     ):
         raise ValueError("mixing_length_alpha must be finite and positive")
-    if initial_atmosphere is not None and (
-        initial_temperature is not None or initial_column_mass is not None
-    ):
-        raise ValueError(
-            "initial_atmosphere cannot be combined with initial temperature/grid"
-        )
-    resolved_lyman_line_cores = (
-        effective_temperature >= 30_000.0
-        if resolve_lyman_line_cores is None
-        else bool(resolve_lyman_line_cores)
-    )
+    resolved_lyman_line_cores = effective_temperature >= 30_000.0
 
     from .constants import LIGHT_SPEED, PLANCK
     from .opacity import BALMER_LINES, BRACKETT_LINES, LYMAN_LINES, PASCHEN_LINES, balmer_mass_absorption_coefficient, brackett_mass_absorption_coefficient, electron_scattering_mass_coefficient, hydrogen_dissolved_level_pseudocontinuum_mass_absorption_coefficient, hydrogen_continuum_mass_absorption_coefficient, hydrogen_rayleigh_scattering_mass_coefficient, lyman_alpha_neutral_hydrogen_wing_mass_absorption_coefficient, paschen_mass_absorption_coefficient, lyman_mass_absorption_coefficient, rosseland_mean_hydrogen_continuum_opacity
-    if initial_atmosphere is None:
-        seed = hydrogen_continuum_atmosphere(
-            effective_temperature,
-            logg,
-            n_depth=n_depth,
-            tau_min=tau_min,
-            tau_max=tau_max,
-            correlated_microfields=correlated_microfields,
-            include_molecules=include_molecules,
-            include_negative_hydrogen=include_negative_hydrogen,
-            trihydrogen_ion_partition_model=trihydrogen_ion_partition_model,
-            h2_h2_cia_table=h2_h2_cia_table,
-            depth_concentration=depth_concentration,
-            convective_seed=convective_seed,
-        )
-    else:
-        if initial_atmosphere.hydrogen_lte_state is None:
-            raise ValueError("initial_atmosphere must be a pure-H LTE structure")
-        if not np.isclose(
-            initial_atmosphere.effective_temperature,
-            effective_temperature,
-            rtol=0.0,
-            atol=1.0e-8,
-        ) or not np.isclose(
-            initial_atmosphere.logg, logg, rtol=0.0, atol=1.0e-12
-        ):
-            raise ValueError(
-                "initial_atmosphere must match effective temperature and log(g)"
-            )
-        seed = initial_atmosphere
+    seed = hydrogen_continuum_atmosphere(
+        effective_temperature,
+        logg,
+        n_depth=n_depth,
+        tau_min=tau_min,
+        tau_max=tau_max,
+        correlated_microfields=correlated_microfields,
+        include_molecules=include_molecules,
+        include_negative_hydrogen=include_negative_hydrogen,
+        trihydrogen_ion_partition_model=trihydrogen_ion_partition_model,
+        h2_h2_cia_table=h2_h2_cia_table,
+        depth_concentration=depth_concentration,
+        convective_seed=convective_seed,
+    )
     relaxation_depth = seed.rosseland_optical_depth.copy()
     wavelength = np.geomspace(
         100.0, 100_000.0, n_continuum_wavelength, dtype=np.float64
@@ -1479,23 +1434,22 @@ def radiative_equilibrium_hydrogen_atmosphere(
         # Line cores control the optically thin temperature through
         # radiative-equilibrium cooling.  A 10-A wing mesh alone entirely
         # misses their sub-Angstrom opacity peaks.
-        if resolve_balmer_line_cores:
-            wavelength = np.unique(
-                np.concatenate(
-                    (
-                        wavelength,
-                        *(
-                            line.wavelength_vacuum_angstrom
-                            + np.arange(
-                                -5.0,
-                                5.0 + 0.5 * balmer_line_core_step_angstrom,
-                                balmer_line_core_step_angstrom,
-                            )
-                            for line in BALMER_LINES[:4]
-                        ),
-                    )
+        wavelength = np.unique(
+            np.concatenate(
+                (
+                    wavelength,
+                    *(
+                        line.wavelength_vacuum_angstrom
+                        + np.arange(
+                            -5.0,
+                            5.0 + 0.5 * _BALMER_LINE_CORE_STEP_ANGSTROM,
+                            _BALMER_LINE_CORE_STEP_ANGSTROM,
+                        )
+                        for line in BALMER_LINES[:4]
+                    ),
                 )
             )
+        )
     infrared_line_offsets = HYDROGEN_INFRARED_LINE_OFFSETS_ANGSTROM
     if include_paschen_lines:
         wavelength = np.unique(
@@ -1724,7 +1678,7 @@ def radiative_equilibrium_hydrogen_atmosphere(
                 wavelength,
                 include_self_broadening=include_balmer_self_broadening,
                 self_broadening_quadrature_order=(
-                    balmer_self_broadening_quadrature_order
+                    _STRUCTURE_BALMER_SELF_BROADENING_QUADRATURE_ORDER
                 ),
                 self_broadening_prescription=(
                     balmer_self_broadening_prescription
@@ -1732,7 +1686,6 @@ def radiative_equilibrium_hydrogen_atmosphere(
                 self_broadening_truncation_closure=(
                     balmer_self_broadening_truncation_closure
                 ),
-                barklem_self_table=barklem_self_table,
                 profile_edge_optical_depth=1.0e-4,
             )
         if include_paschen_lines:
@@ -1895,15 +1848,14 @@ def radiative_equilibrium_hydrogen_atmosphere(
         flux_tolerance=flux_tolerance,
         n_angle=n_angle,
         initial_temperature_was_supplied=initial_temperature is not None,
-        # The DA API historically treats a supplied temperature as a
-        # same-physics warm start, not proof of an exactly matching
-        # completed checkpoint.  Preserve that contract: it still gets
-        # the bounded ML2 conditioner before exact flux completion.
+        # The DA API treats a supplied temperature as a same-physics warm
+        # start, not proof of an exactly matching completed checkpoint: it
+        # still gets the bounded ML2 conditioner before exact flux
+        # completion.
         resume_supplied_structure_in_formal_flux_phase=False,
-        # The very efficient convection zones below 5000 K require the
-        # interface-based projection recovered from the successful
-        # ultracool DA solver.  Preserve the validated node-gradient path
-        # at and above 5000 K.
+        # The very efficient convection zones below 5000 K (and supplied warm
+        # starts) need the interface-based gradient projection; the
+        # node-gradient projection is used at and above 5000 K.
         initial_convective_gradient_projection_mode=(
             "interface-transport"
             if effective_temperature < 5_000.0
@@ -1938,7 +1890,7 @@ def radiative_equilibrium_hydrogen_atmosphere(
             "radiative_equilibrium_seed_tau_min": float(tau_min),
             "radiative_equilibrium_custom_hydrogen_eos": False,
             "radiative_equilibrium_resolves_balmer_line_cores": bool(
-                include_balmer_lines and resolve_balmer_line_cores
+                include_balmer_lines
             ),
             "radiative_equilibrium_resolves_lyman_line_cores": bool(
                 include_lyman_lines and resolved_lyman_line_cores
@@ -2157,14 +2109,12 @@ def radiative_equilibrium_helium_atmosphere(
     include_hydrogen_self_broadening: bool = True,
     include_hydrogen_neutral_helium_broadening: bool = True,
     hydrogen_self_broadening_quadrature_order: int = 32,
-    hydrogen_self_broadening_impact_validity_fraction: float = 1.0,
     hydrogen_self_broadening_prescription: str = "barklem",
     hydrogen_self_broadening_truncation_closure: str = "renormalize",
     include_hydrogen_series_pseudocontinuum: bool = False,
     unified_allard_table: AllardUnifiedLymanTable | None = None,
     allard_stark_weight: float = 0.5,
     include_dense_helium_metal_ionization: bool = True,
-    include_helium_hydride_ion: bool = True,
     metal_occupation_probability_partitions: bool = False,
     include_metal_lines: bool = True,
     minimum_metal_oscillator_strength: float = 1.0e-2,
@@ -2174,10 +2124,10 @@ def radiative_equilibrium_helium_atmosphere(
     convective_seed: bool = False,
     use_adiabatic_asymptotic_conditioning: bool = False,
     mg_he_red_wing_table: MgHeRedWingTable | None = None,
-    mg_ii_he_profile_table: MgIIHeProfileTable | None = None,
-    na_i_he_profile_table: "UnifiedIonicHeProfileGrid | None" = None,
+    mg_ii_he_profile_table: UnifiedIonicHeProfileGrid | None = None,
+    na_i_he_profile_table: UnifiedIonicHeProfileGrid | None = None,
     ca_i_he_profile_table: CaIHeProfileTable | None = None,
-    ca_ii_he_profile_table: CaIIHeProfileTable | None = None,
+    ca_ii_he_profile_table: UnifiedIonicHeProfileGrid | None = None,
     helium_reos3_table: HeliumREOS3Table | None = None,
     helium_minus_correction_table=None,
     helium_minus_prescription: str | None = None,
@@ -2460,7 +2410,6 @@ def radiative_equilibrium_helium_atmosphere(
             include_dense_helium_metal_ionization=(
                 include_dense_helium_metal_ionization
             ),
-            include_helium_hydride_ion=include_helium_hydride_ion,
         )
     relaxation_depth = seed.rosseland_optical_depth.copy()
     structure_helium_i_lines = HELIUM_I_LINES
@@ -2656,7 +2605,6 @@ def radiative_equilibrium_helium_atmosphere(
             include_dense_helium_ionization=(
                 include_dense_helium_metal_ionization
             ),
-            include_helium_hydride_ion=include_helium_hydride_ion,
         )
         ion_stage_weight = {
             (element, charge): float(np.max(
@@ -2891,7 +2839,6 @@ def radiative_equilibrium_helium_atmosphere(
                 include_dense_helium_ionization=(
                     include_dense_helium_metal_ionization
                 ),
-                include_helium_hydride_ion=include_helium_hydride_ion,
                 log_hydrogen_abundance=log_hydrogen_abundance,
             )
             result = atmosphere_with_metal_electrons(result, metal_state)
@@ -3018,7 +2965,6 @@ def radiative_equilibrium_helium_atmosphere(
                 include_dense_helium_ionization=(
                     include_dense_helium_metal_ionization
                 ),
-                include_helium_hydride_ion=include_helium_hydride_ion,
                 log_hydrogen_abundance=log_hydrogen_abundance,
             )
             if metal_photoionization_database is not None:
@@ -3082,9 +3028,6 @@ def radiative_equilibrium_helium_atmosphere(
                     ),
                     self_broadening_quadrature_order=(
                         hydrogen_self_broadening_quadrature_order
-                    ),
-                    self_broadening_impact_validity_fraction=(
-                        hydrogen_self_broadening_impact_validity_fraction
                     ),
                     self_broadening_prescription=(
                         hydrogen_self_broadening_prescription

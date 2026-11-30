@@ -33,8 +33,6 @@ class RadiationField:
     flux: FloatArray
     interface_flux: FloatArray | None = None
     diagonal_lambda: FloatArray | None = None
-    subdiagonal_lambda: FloatArray | None = None
-    superdiagonal_lambda: FloatArray | None = None
 
 
 @dataclass(frozen=True)
@@ -613,7 +611,6 @@ def radiation_field(
     *,
     n_angle: int = 4,
     calculate_diagonal_lambda: bool = False,
-    calculate_tridiagonal_lambda: bool = False,
 ) -> RadiationField:
     r"""Calculate :math:`J_\lambda` and :math:`F_\lambda` at every depth.
 
@@ -628,16 +625,8 @@ def radiation_field(
     mu, weight = angular_quadrature(n_angle)
     mean_intensity = np.zeros_like(source)
     flux = np.zeros_like(source)
-    calculate_diagonal_lambda = bool(
-        calculate_diagonal_lambda or calculate_tridiagonal_lambda
-    )
+    calculate_diagonal_lambda = bool(calculate_diagonal_lambda)
     diagonal_lambda = np.zeros_like(source) if calculate_diagonal_lambda else None
-    subdiagonal_lambda = (
-        np.zeros_like(source) if calculate_tridiagonal_lambda else None
-    )
-    superdiagonal_lambda = (
-        np.zeros_like(source) if calculate_tridiagonal_lambda else None
-    )
     for ray_mu, ray_weight in zip(mu, weight):
         inward = np.zeros_like(source)
         outward = np.empty_like(source)
@@ -650,9 +639,6 @@ def radiation_field(
             inward_diagonal = np.empty_like(source)
             outward_diagonal = np.empty_like(source)
             inward_diagonal[:, 0] = -np.expm1(-surface_delta)
-            if calculate_tridiagonal_lambda:
-                inward_predecessor = np.zeros_like(source)
-                outward_successor = np.zeros_like(source)
         for depth in range(source.shape[1] - 1):
             delta = (tau[:, depth + 1] - tau[:, depth]) / ray_mu
             inward[:, depth + 1] = _linear_cell_solution(
@@ -662,11 +648,6 @@ def radiation_field(
                 inward_diagonal[:, depth + 1] = _linear_cell_end_source_weight(
                     delta
                 )
-                if calculate_tridiagonal_lambda:
-                    inward_predecessor[:, depth + 1] = (
-                        _linear_cell_start_source_weight(delta)
-                        + np.exp(-delta) * inward_diagonal[:, depth]
-                    )
         outward[:, -1] = source[:, -1]
         if calculate_diagonal_lambda:
             outward_diagonal[:, -1] = 1.0
@@ -679,26 +660,16 @@ def radiation_field(
                 outward_diagonal[:, depth] = _linear_cell_end_source_weight(
                     delta
                 )
-                if calculate_tridiagonal_lambda:
-                    outward_successor[:, depth] = (
-                        _linear_cell_start_source_weight(delta)
-                        + np.exp(-delta) * outward_diagonal[:, depth + 1]
-                    )
         mean_intensity += 0.5 * ray_weight * (outward + inward)
         flux += 2.0 * PI * ray_weight * ray_mu * (outward - inward)
         if diagonal_lambda is not None:
             diagonal_lambda += 0.5 * ray_weight * (
                 outward_diagonal + inward_diagonal
             )
-        if subdiagonal_lambda is not None and superdiagonal_lambda is not None:
-            subdiagonal_lambda += 0.5 * ray_weight * inward_predecessor
-            superdiagonal_lambda += 0.5 * ray_weight * outward_successor
     return RadiationField(
         mean_intensity=mean_intensity,
         flux=flux,
         diagonal_lambda=diagonal_lambda,
-        subdiagonal_lambda=subdiagonal_lambda,
-        superdiagonal_lambda=superdiagonal_lambda,
     )
 
 

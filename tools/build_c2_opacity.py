@@ -38,7 +38,7 @@ def main():
     p.add_argument(
         "--line-bin-only",
         action="store_true",
-        help="legacy diagnostic artifact without the default rotational-overlap profile",
+        help="omit the rotational-overlap Swan component, which the DQ model requires",
     )
     p.add_argument("--resolving-power", type=float, default=15000)
     p.add_argument(

@@ -100,7 +100,8 @@ These approximations apply to all classes unless noted:
 - **[DZ, DBZ and DAZ](models/DZ.md).** In the coolest, most metal-rich stars,
   the wings of the strongest lines are not matched in detail.
 - **[DQ](models/DQ.md).** Hydrogen-free, nonmagnetic helium with trace carbon
-  only. Hot carbon-rich DQs and DQp stars are excluded. Continuum and Swan-band
+  only. DQp stars are excluded; for hot carbon-rich DQs use
+  [Warm DQ](models/WarmDQ.md). Continuum and Swan-band
   differences increase toward the coolest stars.
 - **[DO/DAO](models/DO-DAO.md).** The electron density is LTE. The model atoms
   are restricted. Metals do not enter the structure.

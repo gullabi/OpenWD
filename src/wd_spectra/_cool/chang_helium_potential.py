@@ -1,4 +1,6 @@
-"""Chang (2002), Texas Tech dissertation, chapter 2, Tables 2.2--2.3.
+"""He2+ and He3+ ground-state potentials of Chang (2002), for the dense-helium EOS.
+
+Chang (2002), Texas Tech dissertation, chapter 2, Tables 2.2--2.3.
 
 Public source: https://hdl.handle.net/2346/9503
 QCISD(T)/aug-cc-pVTZ He2+/He3+ ground surfaces. Atomic units internally.

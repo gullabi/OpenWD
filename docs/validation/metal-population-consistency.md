@@ -36,14 +36,10 @@ fine-structure level or complete LS term uses the native level populations.
 Each channel keeps its own threshold energy.
 
 Some TOPbase entries are aggregate model levels without constituent
-identities. `TOPbasePhotoionizationDatabase.unmapped_population_policy`
-selects their treatment:
-
-- `"effective-level"` (default): the level keeps its source excitation energy
-  and aggregate statistical weight. The hydrogenic survival probability uses
-  the true lower binding energy. This is an approximation. The aggregate
-  populations do not necessarily sum to the native partition function.
-- `"strict"`: unresolved levels cause an error. Use this setting for audits.
+identities. Such a level keeps its source excitation energy and aggregate
+statistical weight, and its hydrogenic survival probability uses the true
+lower binding energy. This is an approximation: the aggregate populations do
+not necessarily sum to the native partition function.
 
 No channel is omitted without a record. The model and spectrum metadata
 record the policy and the section counts. The

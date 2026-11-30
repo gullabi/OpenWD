@@ -1,11 +1,17 @@
-"""Experimental DO/DAO one-shot models with restricted H/He NLTE."""
+"""Public DO/DAO models: cold-start H/He atmospheres with restricted NLTE.
+
+Temperatures and H/He NLTE populations are solved together on a fixed
+composition (:func:`wd_spectra.hot_nlte.solve_hot_nlte_atmosphere`); metals
+are not included.  :func:`compute_do` and :func:`compute_dao` return the
+common :class:`~wd_spectra.models.common.ModelResult`.
+"""
 from __future__ import annotations
 from dataclasses import dataclass
 import numpy as np
 import hashlib
 
 from ..atmosphere import helium_continuum_atmosphere, hydrogen_helium_continuum_atmosphere
-from ..helium import HELIUM_I_LINES, HELIUM_I_RESONANCE_LINES, HELIUM_II_LINES
+from ..helium import HELIUM_I_LINES, HELIUM_I_RESONANCE_LINES
 from ..helium_stark import read_helium_stark_table
 from ..helium_nlte import coupled_helium_ii_lines
 from ..helium_ii_stark import read_helium_ii_stark_table
@@ -27,7 +33,7 @@ class DOConfig:
     maximum_helium_ii_level: int = 32
     population_maximum_iterations: int = 120
     population_tolerance: float = 1e-4
-    hydrogenic_collision_model: str = "tlusty-mihalas"
+    helium_ii_collision_model: str = "tlusty-mihalas"
     helium_i_profile: str = "Tremblay26.txt"
     helium_ii_interpolation: str = "series-adaptive"
 
@@ -42,7 +48,7 @@ class DAOConfig:
     maximum_hydrogen_level: int = 8
     population_maximum_iterations: int = 120
     population_tolerance: float = 1e-4
-    hydrogenic_collision_model: str = "tlusty-mihalas"
+    helium_ii_collision_model: str = "tlusty-mihalas"
     helium_i_profile: str = "Tremblay26.txt"
     helium_ii_interpolation: str = "series-adaptive"
 
@@ -53,11 +59,11 @@ def validate_config(config):
     if not np.isfinite(config.effective_temperature) or config.effective_temperature <= 0 or not np.isfinite(config.logg):
         raise ValueError('Teff must be finite and positive; logg must be finite')
     numerical_resolution(config.quality)
-    if config.hydrogenic_collision_model not in ("ccc-scaled", "tlusty-mihalas"):
+    if config.helium_ii_collision_model not in ("ccc-scaled", "tlusty-mihalas"):
         raise ValueError("unknown He II collision prescription")
     if config.helium_i_profile not in ("Tremblay26.txt", "Beauchamp25_LD.txt", "Beauchamp25_NLD.txt"):
         raise ValueError("unknown He I line-profile table")
-    if config.helium_ii_interpolation not in ("series-adaptive", "synspec-quadratic", "log-bilinear"):
+    if config.helium_ii_interpolation not in ("series-adaptive", "synspec-quadratic"):
         raise ValueError("unknown He II profile interpolation")
     for value, lower, upper, label in (
         (config.maximum_helium_ii_level, 2, 32, 'maximum_helium_ii_level'),
@@ -100,7 +106,7 @@ def _model_from_config(config, data):
         n_angle=resolution.n_angle,
         population_maximum_iterations=config.population_maximum_iterations,
         population_tolerance=config.population_tolerance,
-        hydrogenic_collision_model=config.hydrogenic_collision_model)
+        hydrogenic_collision_model=config.helium_ii_collision_model)
 
 
 def _compute(config, wavelength=None, *, data=None, initial_atmosphere=None, iteration_callback=None):
@@ -189,7 +195,7 @@ def _compute(config, wavelength=None, *, data=None, initial_atmosphere=None, ite
         'nlte_charge_feedback': False}, continuum_field.interface_flux[:, 0])
     return ModelResult(kind, atmosphere, spectrum, config, {
         **collision_metadata,
-        'preset': f'{kind}-restricted-NLTE-v1', 'experimental': True,
+        'preset': f'{kind}-restricted-NLTE-v1',
         'cold_start': True,
         'initialization': {
             'method': 'fresh continuum' if config.quality == 'quick' else 'fresh LTE equilibrium',
@@ -204,14 +210,14 @@ def _compute(config, wavelength=None, *, data=None, initial_atmosphere=None, ite
 
 
 def compute_do(config=DOConfig(), wavelength=None, **kwargs):
-    """Construct a fresh, experimental pure-helium NLTE atmosphere and spectrum."""
+    """Construct a fresh pure-helium NLTE atmosphere and spectrum."""
     if not isinstance(config, DOConfig):
         raise TypeError('compute_do requires DOConfig')
     return _compute(config, wavelength, **kwargs)
 
 
 def compute_dao(config=DAOConfig(), wavelength=None, **kwargs):
-    """Construct a fresh, experimental mixed H/He NLTE atmosphere and spectrum."""
+    """Construct a fresh mixed H/He NLTE atmosphere and spectrum."""
     if not isinstance(config, DAOConfig):
         raise TypeError('compute_dao requires DAOConfig')
     return _compute(config, wavelength, **kwargs)

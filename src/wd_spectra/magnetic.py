@@ -49,7 +49,12 @@ from .constants import (
     BOLTZMANN, ELECTRON_MASS, ELEMENTARY_CHARGE_ESU, HYDROGEN_MASS, LIGHT_SPEED, PI, PLANCK,
 )
 from .magnetic_atomic import H2dbEnergyDatabase, H2dbTransition, H2dbTransitionDatabase, MotionalStarkTable
-from .magnetic_continuum import explicit_rwa_hydrogen_bound_free_mass_absorption_coefficient
+from .magnetic_continuum import (
+    explicit_rwa_hydrogen_bound_free_mass_absorption_coefficient,
+    hydrogen_free_free_mass_absorption_coefficient,
+    isotropic_free_electron_opacity,
+    magnetized_free_electron_manifolds,
+)
 from .molecules import H2H2CollisionInducedAbsorptionTable
 from .opacity import BALMER_LINES
 from .spectrum import Spectrum, StokesSpectrum
@@ -70,6 +75,9 @@ DAH_WAVELENGTH_RANGE_ANGSTROM = (3_400.0, 8_000.0)
 # on this range and continuum manifolds on the wider one before transforming.
 _CONTINUUM_DISPERSION_RANGE_ANGSTROM = (100.0, 500_000.0)
 RWA_MAXIMUM_LEVEL = 8
+# The isotropic cyclotron profile is a superposition of Gaussians whose widths
+# scale with |cos(field, ray)|; enough nodes make that average smooth.
+CYCLOTRON_ANGULAR_NODES = 12
 
 PolarizedTransfer = Literal["full-stokes-iquv", "scalar-stokes-i"]
 
@@ -369,14 +377,51 @@ def motional_stark_profile(
     return result / (2.0 * s)
 
 
+def _doppler_smoothed_cdf(
+    x: FloatArray, knots: FloatArray, cumulative: FloatArray, sigma: FloatArray
+) -> FloatArray:
+    """Piecewise-linear cumulative strength through (knots, cumulative) [depth,
+    knot] convolved with a Gaussian of standard deviation sigma [depth], at the
+    sorted points x. The convolution of a linear spline is the spline plus, at
+    each knot with slope change ds, ds h(x - q), h(u) = sigma (phi(z) - |z|
+    Phi(-|z|)), z = u/sigma (the convolved ramp u Phi(z) + sigma phi(z) minus
+    max(u, 0)); h is negligible beyond 7 sigma, so only nearby x are touched.
+    Knots closer than 1e-6 sigma are spread to that distance (a step becomes a
+    steep ramp)."""
+
+    from scipy.special import ndtr
+
+    result = np.empty((x.size, sigma.size))
+    for d in range(sigma.size):
+        eps = 1.0e-6 * sigma[d] * np.arange(knots.shape[1])
+        q = np.maximum.accumulate(knots[d] - eps) + eps
+        result[:, d] = np.interp(x, q, cumulative[d])
+        kink = np.diff(np.concatenate(([0.0], np.diff(cumulative[d]) / np.diff(q), [0.0])))
+        lo, hi = np.searchsorted(x, q - 7.0 * sigma[d]), np.searchsorted(x, q + 7.0 * sigma[d])
+        j = np.repeat(np.arange(q.size), hi - lo)
+        i = np.arange(j.size) - np.repeat(np.cumsum(hi - lo) - (hi - lo), hi - lo) + lo[j]
+        z = np.abs(x[i] - q[j]) / sigma[d]
+        h = sigma[d] * (np.exp(-0.5 * z * z) / np.sqrt(2.0 * np.pi) - z * ndtr(-z))
+        result[:, d] += np.bincount(i, weights=kink[j] * h, minlength=x.size)
+    return result
+
+
 def _motional_stark_template(
     template: BalmerLineTemplate,
     component_frequency: float,
-    shift_hz: FloatArray,
+    shift_hz: FloatArray | None,
     temperature: FloatArray,
     dispersion: bool,
+    profile: tuple[FloatArray, FloatArray] | None = None,
 ) -> BalmerLineTemplate:
-    """Sample a component's motional kernel in its physical frequency frame."""
+    """Sample a component's motional kernel in its physical frequency frame.
+
+    With ``profile`` (``MotionalStarkTable.profile_at``: knots [A from the
+    component] and cumulative strength) the exact F-averaged profile, convolved
+    with the thermal Doppler Gaussian, replaces the exponential of mean
+    ``shift_hz``; its area is the strength in the component's window over the
+    F = 0 line, and it is cell-averaged on the mesh, so the area is kept.
+    """
 
     from ._compat import trapezoid
 
@@ -384,6 +429,28 @@ def _motional_stark_template(
         raise ValueError("the motional kernel needs a template with its line strength")
     sigma = component_frequency * np.sqrt(BOLTZMANN * temperature / HYDROGEN_MASS) / LIGHT_SPEED
     wide = 8.0 * sigma.max()
+    if profile is not None:
+        # knots in Hz from the component, positive towards lower frequency (red)
+        knots = component_frequency - LIGHT_SPEED / (
+            (LIGHT_SPEED / component_frequency / 1.0e-8 + profile[0]) * 1.0e-8)
+        blue = max(wide, LIGHT_SPEED / 9.0e-6 - component_frequency)
+        red = max(wide, component_frequency - LIGHT_SPEED / 2.5e-4)
+        tail = np.geomspace(sigma.min(), wide + np.abs(knots).max(), 300)
+        detuning = np.unique(np.concatenate((
+            np.arange(-wide, wide, sigma.min() / 4.0), -tail, tail,
+            -np.geomspace(wide, blue, 150), np.geomspace(wide, red, 150), knots.ravel())))
+        # knots of different depths can nearly coincide; keep nodes at least 1e-6 Doppler widths apart
+        detuning = detuning[np.concatenate(([True], np.diff(detuning) > 1.0e-6 * sigma.min()))]
+        detuning = detuning[detuning < component_frequency]
+        mesh, distinct = np.unique(
+            LIGHT_SPEED / (component_frequency - detuning) / 1.0e-8, return_index=True
+        )
+        detuning = detuning[distinct]
+        edges = np.concatenate((detuning[:1], 0.5 * (detuning[1:] + detuning[:-1]), detuning[-1:]))
+        opacity = template.strength[np.newaxis, :] * np.diff(
+            _doppler_smoothed_cdf(edges, knots, profile[1], sigma), axis=0) / np.diff(edges)[:, np.newaxis]
+        return BalmerLineTemplate(
+            mesh, opacity, frequency_hilbert_dispersion(mesh, opacity) if dispersion else None)
     tail_extent = wide + 20.0 * np.abs(shift_hz).max()
     if not np.isfinite(tail_extent):
         raise ValueError("motional Stark width must be finite")
@@ -481,6 +548,66 @@ def _stimulated_emission_ratio(
     )
 
 
+def _motional_stark_field_bracket(
+    table: MotionalStarkTable, field: float,
+) -> tuple[float, float, float] | None:
+    """Bracket the field by model samples for a continuous kernel transition."""
+
+    if not table.profiles:
+        return None  # Legacy second-order-only tables keep their original selection.
+    grid = np.union1d(table.field_megagauss, table.profile_field_megagauss)
+    if grid.size < 2:
+        return None
+    # Join the boundary samples to the existing Stark fallback over one grid
+    # interval without extrapolating the tabulated coefficients or profiles.
+    grid = np.r_[grid[0] - (grid[1] - grid[0]), grid, grid[-1] + (grid[-1] - grid[-2])]
+    upper = int(np.searchsorted(grid, field))
+    if upper == 0 or upper == grid.size or grid[upper] == field:
+        return None
+    left, right = grid[upper - 1], grid[upper]
+    return float(left), float(right), float((field - left) / (right - left))
+
+
+def _motional_stark_kernels(
+    table: MotionalStarkTable,
+    labels: ArrayLike,
+    field: float,
+    temperature: FloatArray,
+    bracket: tuple[float, float, float] | None,
+    motional_scale: float,
+) -> tuple[tuple[float, float, tuple[FloatArray, FloatArray] | None], ...]:
+    """Return weights, polarizabilities and profiles for the local component."""
+
+    def lookup(sample: float) -> tuple[float, tuple[FloatArray, FloatArray] | None]:
+        delta_alpha = table.delta_alpha_at(labels, sample)
+        profile = None if np.isfinite(delta_alpha) else table.profile_at(labels, sample, temperature)
+        return delta_alpha, profile
+
+    def contributions(fraction, delta_alpha, profile):
+        if profile is None or motional_scale >= 1.0:
+            return ((fraction, delta_alpha, profile),)
+        doppler = ((fraction * (1.0 - motional_scale), 0.0, None),)
+        if motional_scale == 0.0:
+            return doppler
+        return doppler + ((fraction * motional_scale, delta_alpha, profile),)
+
+    if bracket is None:
+        return contributions(1.0, *lookup(field))
+    left, right, fraction = bracket
+    left_alpha, left_profile = lookup(left)
+    right_alpha, right_profile = lookup(right)
+    if np.isfinite(left_alpha) and np.isfinite(right_alpha):
+        return ((1.0, (1.0 - fraction) * left_alpha + fraction * right_alpha, None),)
+    if not (np.isfinite(left_alpha) or np.isfinite(right_alpha)):
+        if left_profile is None and right_profile is None:
+            return ((1.0, np.nan, None),)
+        if left_profile is not None and right_profile is not None:
+            profile = table.profile_at(labels, field, temperature)
+            if profile is not None:
+                return contributions(1.0, np.nan, profile)
+    return contributions(1.0 - fraction, left_alpha, left_profile) + contributions(fraction, right_alpha, right_profile)
+
+
 def h2db_balmer_manifolds(
     atmosphere: Atmosphere,
     wavelength_angstrom: ArrayLike,
@@ -504,9 +631,11 @@ def h2db_balmer_manifolds(
     emission) to the zero-field line strength at each depth before ray-angle
     factors are applied.
 
-    With ``motional_stark_table`` every component it lists at this field takes
-    the motional Stark kernel with its shift scaled by ``motional_scale`` (0:
-    Doppler only) in place of the zero-field Stark template.
+    The motional Stark table supplies second-order or tabulated kernels.
+    Between samples that select different kernels, blend their opacity and
+    dispersion at the current component frequency. ``motional_scale`` scales
+    the shifts. For a tabulated profile below unit scale it also interpolates
+    from the unperturbed Doppler kernel to the tabulated strength distribution.
     """
 
     wavelength = _validate_grid(wavelength_angstrom)
@@ -520,6 +649,10 @@ def h2db_balmer_manifolds(
     shape = (wavelength.size, atmosphere.n_depth)
     manifolds = {-1: np.zeros(shape), 0: np.zeros(shape), 1: np.zeros(shape)}
     phases = {-1: np.zeros(shape), 0: np.zeros(shape), 1: np.zeros(shape)}
+    bracket = (
+        _motional_stark_field_bracket(motional_stark_table, field)
+        if motional_stark_table is not None else None
+    )
     for line in BALMER_LINES:
         level = line.upper_level
         if level > maximum_upper_level or level not in database.transitions_by_upper_level:
@@ -548,21 +681,32 @@ def h2db_balmer_manifolds(
                     atmosphere.temperature, rest_frequency, component_frequency
                 )
             )[np.newaxis, :]
-            kernel = template
+            selections = ((1.0, np.nan, None),)
             if motional_stark_table is not None and components.labels is not None:
-                delta_alpha = motional_stark_table.delta_alpha_at(components.labels[index], field)
-                if np.isfinite(delta_alpha):
-                    kernel = _motional_stark_template(
-                        template, component_frequency,
-                        motional_scale * motional_stark_shift_hz(delta_alpha, field, atmosphere.temperature),
-                        atmosphere.temperature, dispersion)
-                    shift = 0.0
-            q = int(np.sign(delta_m))
-            manifolds[q] += weight * _translated_profile(kernel, wavelength, shift)
-            if dispersion:
-                phases[q] += weight * _translated_profile(
-                    kernel, wavelength, shift, kernel.dispersion
+                selections = _motional_stark_kernels(
+                    motional_stark_table, components.labels[index], field, atmosphere.temperature, bracket, motional_scale,
                 )
+            q = int(np.sign(delta_m))
+            for fraction, delta_alpha, profile in selections:
+                kernel, translation = template, shift
+                if profile is not None:
+                    kernel = _motional_stark_template(
+                        template, component_frequency, None, atmosphere.temperature,
+                        dispersion, (motional_scale * profile[0], profile[1]),
+                    )
+                    translation = 0.0
+                elif np.isfinite(delta_alpha):
+                    motional_shift = motional_scale * motional_stark_shift_hz(delta_alpha, field, atmosphere.temperature)
+                    kernel = _motional_stark_template(
+                        template, component_frequency, motional_shift, atmosphere.temperature, dispersion,
+                    )
+                    translation = 0.0
+                component_weight = weight * fraction
+                manifolds[q] += component_weight * _translated_profile(kernel, wavelength, translation)
+                if dispersion:
+                    phases[q] += component_weight * _translated_profile(
+                        kernel, wavelength, translation, kernel.dispersion,
+                    )
     result = PolarizedOpacity(manifolds[-1], manifolds[0], manifolds[1])
     if dispersion:
         return result, PolarizedOpacity(phases[-1], phases[0], phases[1])
@@ -1416,6 +1560,8 @@ class MagneticPhysics:
     motional_scale: float = 1.0
     # n=3, 4 components (h2db_paschen_brackett_manifolds); None = off.
     paschen_brackett_transitions: dict[tuple[int, int], tuple[H2dbTransition, ...]] | None = None
+    # Magneto-ionic free electrons with the cyclotron resonance (synthesis only; opt-in).
+    include_cyclotron_absorption: bool = False
 
     def regime(self, maximum_field_megagauss: float) -> str:
         if self.line_regime is not None:
@@ -1694,10 +1840,23 @@ def synthesize_magnetic_hydrogen_spectrum(
                 (rwa if rwa_enabled else PolarizedOpacity.zeros(lines.isotropic().shape),
                  continuum_dispersion),
             )
-            scattering = (
-                electron_scattering_mass_coefficient(local)[np.newaxis, :]
-                + hydrogen_rayleigh_scattering_mass_coefficient(local, wavelength)
-            )
+            # Free electrons: with a field their free-free absorption and
+            # Thomson scattering become the magneto-ionic mode coefficients,
+            # replacing the zero-field values in the continuum.
+            include_cyclotron = physics.include_cyclotron_absorption and field > 0.0
+            rayleigh = hydrogen_rayleigh_scattering_mass_coefficient(local, wavelength)
+            if include_cyclotron:
+                unpolarized = unpolarized - hydrogen_free_free_mass_absorption_coefficient(
+                    local, wavelength
+                )
+                scattering = rayleigh
+                free_absorption, free_scattering = isotropic_free_electron_opacity(
+                    local, wavelength, field,
+                    angular_quadrature_order=CYCLOTRON_ANGULAR_NODES,
+                )
+            else:
+                scattering = electron_scattering_mass_coefficient(local)[np.newaxis, :] + rayleigh
+                free_absorption = free_scattering = 0.0
             planck = np.ascontiguousarray(
                 planck_lambda_angstrom(
                     wavelength[:, np.newaxis], local.temperature[np.newaxis, :]
@@ -1705,15 +1864,16 @@ def synthesize_magnetic_hydrogen_spectrum(
             )
             variants = []
             for polarized_opacity, dispersion in polarized_variants:
-                thermal_isotropic = unpolarized + polarized_opacity.isotropic()
+                thermal_isotropic = unpolarized + polarized_opacity.isotropic() + free_absorption
+                isotropic_scattering = scattering + free_scattering
                 depth = optical_depth_from_mass_opacity(
-                    local.column_mass, thermal_isotropic + scattering
+                    local.column_mass, thermal_isotropic + isotropic_scattering
                 )
                 _, radiation, _ = solve_spectrum_source(
                     depth,
                     planck,
                     thermal_isotropic,
-                    scattering,
+                    isotropic_scattering,
                     wavelength=wavelength,
                     n_angle=n_angle,
                     discretization="formal-linear",
@@ -1726,6 +1886,7 @@ def synthesize_magnetic_hydrogen_spectrum(
                 scattering,
                 planck,
                 variants,
+                include_cyclotron,
             )
         (
             local,
@@ -1733,7 +1894,10 @@ def synthesize_magnetic_hydrogen_spectrum(
             scattering,
             planck,
             variants,
+            include_cyclotron,
         ) = field_cache[field]
+        if include_cyclotron:
+            free = magnetized_free_electron_manifolds(local, wavelength, field, cosine)
         for variant, (polarized_opacity, dispersion, mean_intensity) in enumerate(variants):
             eta_i, eta_q, eta_v = polarized_opacity.stokes(cosine)
             eta_i = eta_i + unpolarized
@@ -1741,14 +1905,36 @@ def synthesize_magnetic_hydrogen_spectrum(
             rho_v = np.zeros_like(eta_i)
             if dispersion is not None:
                 _, rho_q, rho_v = dispersion.stokes(cosine)
-            extinction = eta_i + scattering
-            emission_i = eta_i * planck + scattering * mean_intensity
+            thermal_q, thermal_v = eta_q, eta_v
+            ray_scattering = scattering
+            scattered_q = scattered_v = 0.0
+            if include_cyclotron:
+                a_i, a_q, a_v = PolarizedOpacity(*free.absorption).stokes(cosine)
+                s_i, s_q, s_v = PolarizedOpacity(*free.scattering).stokes(cosine)
+                # Extinction carries both parts with their dichroism; the thermal
+                # part emits B. Project the scalar mean intensity J into the
+                # outgoing polarization of the scattered radiation. This coherent
+                # source neglects the angular and polarization dependence of the
+                # incoming radiation.
+                eta_i = eta_i + a_i
+                eta_q = eta_q + a_q + s_q
+                eta_v = eta_v + a_v + s_v
+                thermal_q = thermal_q + a_q
+                thermal_v = thermal_v + a_v
+                ray_scattering = scattering + s_i
+                scattered_q, scattered_v = s_q, s_v
+                if polarized:
+                    _, d_q, d_v = PolarizedOpacity(*free.dispersion).stokes(cosine)
+                    rho_q = rho_q + d_q
+                    rho_v = rho_v + d_v
+            extinction = eta_i + ray_scattering
+            emission_i = eta_i * planck + ray_scattering * mean_intensity
             source = emission_i / extinction
             if polarized:
                 emission = np.zeros(extinction.shape + (4,))
                 emission[..., 0] = emission_i
-                emission[..., 1] = eta_q * planck
-                emission[..., 3] = eta_v * planck
+                emission[..., 1] = thermal_q * planck + scattered_q * mean_intensity
+                emission[..., 3] = thermal_v * planck + scattered_v * mean_intensity
                 stokes = emergent_stokes_specific_intensity(
                     local.column_mass,
                     extinction,
@@ -1806,7 +1992,13 @@ def synthesize_magnetic_hydrogen_spectrum(
                 if physics.include_rwa_photoionization and regime == "h2db"
                 else "ordinary zero-field H I bound-free"
             ),
-            "free_electrons": "zero-field free-free and Thomson scattering",
+            "free_electrons": (
+                "magneto-ionic free-free absorption, Thomson scattering and "
+                "dispersion per circular mode, Doppler-broadened cyclotron "
+                "resonance"
+                if physics.include_cyclotron_absorption
+                else "zero-field free-free and Thomson scattering"
+            ),
             "surface_chemistry": (
                 "local-field magnetic Saha/HM equilibrium on the shared T(P)"
                 if physics.include_magnetic_eos and regime == "h2db"

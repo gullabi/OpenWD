@@ -218,15 +218,6 @@ class ModelData:
         )
 
     @property
-    def mg_i_b_he_density_profiles(self) -> Path:
-        """Allard et al. (2016) Mg b--He figure-vector profiles, 6000 K."""
-
-        return (
-            self.cache
-            / "metal-opacity/unified-metal-he/mgi-b-he-6000K-density.dat"
-        )
-
-    @property
     def ca_i_he_temperature_profiles(self) -> Path:
         return (
             self.cache
@@ -283,9 +274,11 @@ class ModelData:
 
     @property
     def motional_stark_table(self) -> Path:
-        """Delta alpha of the H-alpha components (tools/build_motional_stark_table.py)."""
+        """Prefer the Balmer table, with support for older external data roots."""
 
-        return self.cache / "motional-stark/halpha_motional_stark.npz"
+        table = self.cache / "motional-stark/balmer_motional_stark.npz"
+        legacy = table.with_name("halpha_motional_stark.npz")
+        return legacy if not table.is_file() and legacy.is_file() else table
 
     @property
     def h2_h2_cia(self) -> Path:
@@ -721,15 +714,6 @@ def load_atmosphere_checkpoint(
         metadata.pop("model_request_fingerprint", None)
         metadata.pop("equilibrium_certificate", None)
         metadata["checkpoint_changed_requires_relaxation"] = changed
-    if stored_metadata.get("experimental_h2_partition"):
-        # This loader rebuilds populations using the requested production EOS;
-        # it cannot certify an external experiment's partition function or
-        # thermodynamic derivatives. Keep the structure for explicit re-solving,
-        # but never inherit that experiment's convergence claim.
-        metadata["radiative_equilibrium_converged"] = False
-        metadata.pop("model_request_fingerprint", None)
-        metadata.pop("equilibrium_certificate", None)
-        metadata["checkpoint_chemistry_changed_requires_relaxation"] = True
     zeros = np.zeros_like(temperature)
     if composition == "hydrogen":
         state = hummer_mihalas_hydrogen_lte(

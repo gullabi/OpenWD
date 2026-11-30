@@ -231,30 +231,19 @@ def test_effective_level_occupation_recovers_the_source_model_dilute_limit():
     np.testing.assert_allclose(actual, ideal, rtol=1e-12)
 
 
-def test_strict_audit_policy_rejects_unidentified_superlevels():
-    ground = AtomicLevel(8, 0., 1., "3s2.(1S<0>)")
-    atm, state, atomic = _fixture([ground])
-    section = _section(atomic.ions[("Mg", 0)], AtomicLevel(999, 3. * EV_TO_WAVENUMBER, 9., "effective aggregate"))
-    database = TOPbasePhotoionizationDatabase((section,), "test", unmapped_population_policy="strict")
-    with pytest.raises(ValueError, match="strict population policy"):
-        topbase_bound_free_mass_absorption_coefficient(atm, np.array([1000.]), state, database)
-
-
-def test_policy_and_provenance_survive_photoionization_transformations():
+def test_provenance_survives_photoionization_transformations():
     ground = AtomicLevel(8, 0., 1., "3s2.(1S<0>)")
     _, _, atomic = _fixture([ground])
     ion = atomic.ions[("Mg", 0)]
     sections = (_section(ion, ground), _section(ion, AtomicLevel(999, 3. * EV_TO_WAVENUMBER, 9., "effective aggregate")))
-    database = TOPbasePhotoionizationDatabase(sections, "test", unmapped_population_policy="strict")
+    database = TOPbasePhotoionizationDatabase(sections, "test")
     merged = merge_topbase_photoionization_databases(database)
-    assert merged.unmapped_population_policy == "strict"
     provenance = topbase_population_provenance(merged, atomic)
     assert provenance["section_count"] == 2
     assert provenance["native_level_sections"] == 1
     assert provenance["unresolved_model_level_sections"] == 1
-    assert provenance["nonideal_unmapped_population_policy"] == "strict"
-    effective = topbase_population_provenance(replace(database, unmapped_population_policy="effective-level"), atomic)
-    assert "not exact native-partition" in effective["unresolved_population"]
+    assert provenance["nonideal_unmapped_population_policy"] == "effective-level"
+    assert "not exact native-partition" in provenance["unresolved_population"]
 
 
 def test_bundled_rap_feii_excitation_is_already_above_lowest_j():

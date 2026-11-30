@@ -43,6 +43,7 @@ records are no longer the defaults. For the current code, read the
 | 2026-09-17 | [DQ historical C–A default](dq-ca-default-2026-09-17.md) |
 | 2026-09-17 | [DQ 2024 C–A and Swan-completeness default](dq-completed-default-2026-09-17.md) |
 | 2026-09-18 | [DQ stride-four structure sampling](dq-stride4-default-2026-09-18.md) |
+| 2026-10-14 | [DQ audit and shared-solver protocol](dq-shared-solver-2026-10-14.md) |
 | 2026-10-15 | [Dense-He He⁻ free-free correction](dq-dense-he-ff-2026-10-15.md) |
 
 ## Hot and magnetic models

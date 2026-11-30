@@ -8,28 +8,9 @@ from wd_spectra.adaptive_structure import (
     _adiabatic_asymptotic_convection_mask,
     _clip_roundoff_negative_scattering_source,
     _thermal_boundary_absorption_escape_bound,
-    _cap_overcarrying_ml2_gradient,
     solve_adaptive_lte_structure,
 )
 from wd_spectra.atmosphere import Atmosphere
-
-
-def test_convective_trial_correction_changes_gradients_not_flux_values():
-    gradient = np.array([0., .3, .5, .9])
-    adiabatic = np.full(4, .4)
-    loss = np.full(4, .1)
-    coefficient = np.full(4, 1e6)
-    def flux(g):
-        excess = np.maximum(g-adiabatic, 0.)
-        return coefficient * (np.sqrt(.25*loss**2+excess)-.5*loss)**3
-    actual = flux(gradient)
-    transport = dict(convective_flux=actual.copy(), adiabatic_gradient=adiabatic,
-                     ml2_flux_coefficient=coefficient, ml2_radiative_loss=loss)
-    corrected = _cap_overcarrying_ml2_gradient(gradient, transport, 1.)
-    np.testing.assert_array_equal(corrected[:2], gradient[:2])
-    np.testing.assert_allclose(flux(corrected)[2:], 1., rtol=2e-12)
-    np.testing.assert_array_equal(transport['convective_flux'], actual)
-    np.testing.assert_array_equal(gradient, [0., .3, .5, .9])
 
 
 def test_no_accepted_step_can_save_exploratory_checkpoint(monkeypatch, tmp_path):
@@ -124,7 +105,7 @@ def test_formal_phase_does_not_erase_an_oversized_conditioning_step(
             flux_tolerance=3e-3, n_angle=2, initial_temperature_was_supplied=False,
             project_initial_convective_gradient=False, use_initial_bolometric_rescaling=False,
             use_precision_polish=polish_requested,
-            maximum_formal_flux_rosseland_depth=None, maximum_formal_flux_continuations=0)
+            maximum_formal_flux_continuations=0)
     assert len(calls) == 2
 
 

@@ -8,7 +8,6 @@ and their broad order shapes are not an independent SED measurement.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Literal
@@ -17,13 +16,44 @@ import numpy as np
 from .._compat import trapezoid
 from numpy.typing import ArrayLike, NDArray
 
-from ..atmosphere import Atmosphere
 from ..constants import LIGHT_SPEED
-from ..eos import hummer_mihalas_helium_lte, hummer_mihalas_hydrogen_lte
-from .koester import physical_air_to_vacuum
 
 
 FloatArray = NDArray[np.float64]
+
+
+def _morton_air_refraction_factor(vacuum_angstrom: FloatArray) -> FloatArray:
+    """Return the Morton (1991) vacuum-to-air wavelength ratio ``n``."""
+
+    inverse_wavelength_squared = vacuum_angstrom**-2
+    return (
+        1.0
+        + 2.735182e-4
+        + 131.4182 * inverse_wavelength_squared
+        + 2.76249e8 * inverse_wavelength_squared**2
+    )
+
+
+def physical_air_to_vacuum(wavelength_air_angstrom: ArrayLike) -> FloatArray:
+    """Convert an ordinary optical air coordinate to vacuum wavelength.
+
+    The Morton (1991) refractive-index expression is inverted with five
+    fixed-point iterations of ``lambda_vacuum = n lambda_air`` at and above
+    2000 Angstrom.  Shorter wavelengths, where ordinary air is opaque, are
+    retained as vacuum values.
+    """
+
+    wavelength_air = np.asarray(wavelength_air_angstrom, dtype=np.float64)
+    if np.any(~np.isfinite(wavelength_air)) or np.any(wavelength_air <= 0.0):
+        raise ValueError("air wavelengths must contain finite positive values")
+    wavelength_vacuum = wavelength_air.copy()
+    optical = wavelength_air >= 2000.0
+    for _ in range(5):
+        wavelength_vacuum[optical] = (
+            wavelength_air[optical]
+            * _morton_air_refraction_factor(wavelength_vacuum[optical])
+        )
+    return wavelength_vacuum
 
 
 @dataclass(frozen=True)
@@ -71,37 +101,6 @@ def _validate_observed_arrays(
     if np.count_nonzero(unique) < 2:
         raise ValueError("observed spectrum has fewer than two unique wavelengths")
     return wave[unique], values[unique], None if weight is None else weight[unique]
-
-
-def read_mwdd_ascii_spectrum(
-    path: str | Path,
-    *,
-    survey: str,
-    wavelength_medium: Literal["air", "vacuum"],
-    flux_convention: Literal["flambda", "fnu"] = "flambda",
-) -> ObservedSpectrum:
-    """Read a two-column public MWDD mirror spectrum.
-
-    MWDD is used only as a file mirror by the validation scripts.  ``survey``
-    records the actual provenance from the file header, such as SPY/UVES.
-    """
-
-    source = Path(path)
-    data = np.genfromtxt(source, delimiter=",", skip_header=2)
-    if data.ndim != 2 or data.shape[1] < 2:
-        raise ValueError(f"could not read a two-column spectrum from {source}")
-    wavelength, flux, _ = _validate_observed_arrays(data[:, 0], data[:, 1])
-    if wavelength_medium == "air":
-        wavelength = physical_air_to_vacuum(wavelength)
-    elif wavelength_medium != "vacuum":
-        raise ValueError("wavelength_medium must be 'air' or 'vacuum'")
-    if flux_convention == "fnu":
-        flux = flux * LIGHT_SPEED / (wavelength * 1.0e-8) ** 2 * 1.0e-8
-    elif flux_convention != "flambda":
-        raise ValueError("flux_convention must be 'flambda' or 'fnu'")
-    return ObservedSpectrum(
-        wavelength, flux, None, source, survey, source_paths=(source,)
-    )
 
 
 def read_sdss_spectrum(path: str | Path) -> ObservedSpectrum:
@@ -160,53 +159,6 @@ def read_sdss_spectrum(path: str | Path) -> ObservedSpectrum:
         source,
         "SDSS DR17/BOSS",
         resolution_sigma_log_wavelength=resolution_sigma_log,
-        source_paths=(source,),
-    )
-
-
-def read_hst_hasp_spectrum(
-    path: str | Path,
-    *,
-    survey: str = "HST/STIS HASP",
-) -> ObservedSpectrum:
-    """Read a coadded Hubble Advanced Spectral Product.
-
-    HASP ``*_cspec.fits`` products store one vacuum-wavelength spectrum in
-    the ``SCI`` vector table.  Keeping this adapter here makes the archive
-    convention explicit and avoids target-specific FITS parsing.
-    """
-
-    try:
-        from astropy.io import fits
-    except ImportError as error:  # pragma: no cover - depends on optional env
-        raise ImportError("reading HST HASP spectra requires astropy") from error
-
-    source = Path(path)
-    with fits.open(source, memmap=False) as hdus:
-        if "SCI" not in hdus:
-            raise ValueError(f"{source} has no SCI extension")
-        table = hdus["SCI"].data
-        names = set(table.names or ())
-        required = {"WAVELENGTH", "FLUX", "ERROR"}
-        if not required.issubset(names):
-            raise ValueError(
-                f"{source} SCI extension is missing {sorted(required - names)}"
-            )
-        wavelength = np.asarray(table["WAVELENGTH"], dtype=np.float64).reshape(-1)
-        flux = np.asarray(table["FLUX"], dtype=np.float64).reshape(-1)
-        error = np.asarray(table["ERROR"], dtype=np.float64).reshape(-1)
-    valid_error = np.isfinite(error) & (error > 0.0)
-    inverse_variance = np.zeros_like(error)
-    inverse_variance[valid_error] = error[valid_error] ** -2
-    wavelength, flux, inverse_variance = _validate_observed_arrays(
-        wavelength, flux, inverse_variance
-    )
-    return ObservedSpectrum(
-        wavelength,
-        flux,
-        inverse_variance,
-        source,
-        survey,
         source_paths=(source,),
     )
 

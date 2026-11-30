@@ -284,16 +284,9 @@ def test_ca_ii_crd_default_source_obeys_kirchhoff_in_lte():
     scattering = np.zeros_like(absorption)
     kirchhoff = _ca_ii_crd_emission_source(
         atmosphere, wavelength, absorption, scattering, planck, probabilities,
-        lines, 3, frequency_dependent_source=True,
+        lines, 3,
     )
     np.testing.assert_allclose(kirchhoff, planck, rtol=1e-10)
-    legacy = _ca_ii_crd_emission_source(
-        atmosphere, wavelength, absorption, scattering, planck, probabilities,
-        lines, 3, frequency_dependent_source=False,
-    )
-    # One source value per depth: wrong by several per cent 130 A from K.
-    far = np.argmin(np.abs(wavelength - 3800.0))
-    assert abs(legacy[far, -1] / planck[far, -1] - 1.0) > 0.02
 
 
 def test_ca_ii_crd_frequency_dependent_source_keeps_lte_line_centre():
@@ -307,7 +300,7 @@ def test_ca_ii_crd_frequency_dependent_source_keeps_lte_line_centre():
     )
     sources = ca_ii_crd_resonance_source_functions(
         atmosphere, wavelength, absorption, np.zeros_like(absorption),
-        lines, probabilities, n_angle=3, frequency_dependent_source=True,
+        lines, probabilities, n_angle=3,
     )
     planck = _planck_frequency(np.asarray([3934.8]), atmosphere.temperature)[0]
     ratio = sources[(1, 5)] / planck

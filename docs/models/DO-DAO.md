@@ -89,9 +89,9 @@ metals. `--quality standard` (40 depths) takes about 3 h in total.
 | `maximum_hydrogen_level` | 8 | `DAOConfig` only: highest explicit H I shell (2–20). |
 | `population_maximum_iterations` | 120 | Iteration limit for each continuation stage. |
 | `population_tolerance` | 1e-4 | Largest relative population change at convergence (at most 1e-3). |
-| `hydrogenic_collision_model` | `"tlusty-mihalas"` | He II collision rates; or `"ccc-scaled"`. |
+| `helium_ii_collision_model` | `"tlusty-mihalas"` | He II collision rates; or `"ccc-scaled"` (hydrogen CCC rates scaled to Z = 2). |
 | `helium_i_profile` | `"Tremblay26.txt"` | He I line-profile table; or `"Beauchamp25_LD.txt"`, `"Beauchamp25_NLD.txt"`. |
-| `helium_ii_interpolation` | `"series-adaptive"` | He II profile interpolation; or `"synspec-quadratic"`, `"log-bilinear"`. |
+| `helium_ii_interpolation` | `"series-adaptive"` | He II profile interpolation; or `"synspec-quadratic"`. |
 
 ## Physics
 

@@ -21,13 +21,13 @@ def test_hd4539_public_cold_start_and_research_spectrum(tmp_path):
     config = SdBConfig()
     output = tmp_path / 'hd4539-cold'
     run = run_model(config, output, require_convergence=True)
-    assert run.convergence_verified and not run.selection.experimental
+    assert run.convergence_verified and not run.selection.in_development
     request = json.loads((output / 'model-run.json').read_text())
     assert request['cold_start'] is True and request['initial_checkpoint'] is None
     assert request['request'] == asdict(config)
     saved = json.loads((output / 'metadata.json').read_text())
     metadata = saved['model_metadata']
-    assert metadata['cold_start'] is True and metadata['experimental'] is False
+    assert metadata['cold_start'] is True
     assert metadata['structure_convergence_status'] == 'converged'
     assert metadata['nlte_populations_converged'] is True
     assert metadata['nlte_population_change'] < config.population_tolerance

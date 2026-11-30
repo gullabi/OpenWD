@@ -21,7 +21,7 @@ def save_state(path,a,p,model):
         maximum_hydrogen_level=model.maximum_hydrogen_level)
 
 
-def main(*,experiment=None):
+def main(*,label=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--data-root',type=Path,required=True)
     p.add_argument('--output',type=Path,required=True)
@@ -74,7 +74,7 @@ def main(*,experiment=None):
                                                                maximum_hydrogen_level=args.hydrogen_levels)
     source=Path(joint.__file__).resolve().parent
     manifest=dict(cold_start=True,initial_model_supplied=False,checkpoint_inputs=[],config=asdict(config),
-                  experiment=experiment,
+                  label=label,
                   source_sha256={str(path.relative_to(source)):hashlib.sha256(path.read_bytes()).hexdigest()
                                  for path in source.rglob('*.py')})
     try:

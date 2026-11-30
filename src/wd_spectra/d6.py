@@ -1,18 +1,18 @@
-"""LTE C/O-dominated atmospheres for warm D6 supernova survivors.
+"""LTE metal-dominated atmospheres: D6 supernova survivors and warm DQs.
 
-The first validation target is SDSS J163712.21+363155.9 from Hollands et al.
-(2025).  Unlike a DZ atmosphere, carbon and oxygen are not trace species in a
+The D6 class reproduces SDSS J163712.21+363155.9 (Hollands et al. 2025).
+Unlike a DZ atmosphere, carbon and oxygen are not trace species in a
 hydrogen or helium pressure reservoir.  This module therefore solves the
 particle equation, multi-element Saha balance, charge neutrality, and mass
-density simultaneously for a genuinely hydrogen/helium-free mixture.
+density simultaneously for a homogeneous metal mixture, optionally with
+hydrogen and helium as further bulk components (the Warm DQ class).
 
-The present implementation is a plane-parallel, homogeneous, LTE reference
-model. It includes Stout bound-bound opacity, level-resolved TOPbase
-photoionization for C/O and several trace species with Verner fallbacks,
-ionic free-free opacity, Thomson scattering, non-gray radiative equilibrium,
-and optional ML2 convection.
-Molecules and negative ions are deliberately omitted at the 15,680 K
-milestone: Hollands et al. found their contributions negligible.
+The model is plane-parallel, homogeneous and in LTE.  It includes Stout
+bound-bound opacity, level-resolved TOPbase/TLUSTY photoionization for C/O
+and several trace species with Verner fallbacks, ionic free-free opacity,
+Thomson scattering, non-gray radiative equilibrium, and ML2 convection.
+Molecules and negative ions are omitted: Hollands et al. found their
+contributions negligible at 15,680 K.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import lzma
 from pathlib import Path
 import re
 from types import MappingProxyType
-from typing import Callable, Iterable, Literal, Mapping
+from typing import Callable, Iterable, Mapping
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -37,7 +37,6 @@ from .atmosphere import Atmosphere
 from .constants import (
     BOLTZMANN,
     ELECTRON_MASS,
-    ELEMENTARY_CHARGE_ESU,
     HELIUM_FIRST_IONIZATION_ENERGY,
     HELIUM_MASS,
     HELIUM_SECOND_IONIZATION_ENERGY,
@@ -83,7 +82,6 @@ from .metals import (
     metal_line_mass_absorption_coefficient,
     metal_lte_level_population,
     metal_neutral_hard_sphere_occupation_probability,
-    oxygen_i_dissolved_series_mass_absorption_coefficient,
     selected_metal_lines,
     WAVENUMBER_TO_ERG,
 )
@@ -180,7 +178,9 @@ _SIROCCO_RAW_ROOT = (
     "https://raw.githubusercontent.com/sirocco-rt/sirocco/"
     f"{_SIROCCO_COMMIT}/xdata/atomic_macro2"
 )
-D6_TOPBASE_FILES = MappingProxyType(
+# Source URLs and SHA-256 checksums of the bundled SIROCCO TOPbase files
+# (provenance; read through ModelData.sirocco_atomic by DZ and D6).
+SIROCCO_TOPBASE_FILES = MappingProxyType(
     {
         "c_1_levels.dat": (
             f"{_SIROCCO_RAW_ROOT}/c_1_levels.dat",
@@ -210,7 +210,7 @@ D6_TOPBASE_FILES = MappingProxyType(
 )
 
 _TLUSTY_ATOM_ROOT = "https://tlusty.oca.eu/tlusty/Tlusty2002/database/atom"
-D6_TLUSTY_TOPBASE_FILES = MappingProxyType(
+TLUSTY_TOPBASE_FILES = MappingProxyType(
     {
         "c1_28+12lev.dat": (
             f"{_TLUSTY_ATOM_ROOT}/c1_28%2B12lev.dat",
@@ -269,7 +269,7 @@ D6_TLUSTY_TOPBASE_FILES = MappingProxyType(
     }
 )
 
-D6_TLUSTY_RAP_FILES = MappingProxyType(
+TLUSTY_RAP_FILES = MappingProxyType(
     {
         "fe2p_14+11lev.rap": (
             f"{_TLUSTY_ATOM_ROOT}/fe2p_14%2B11lev.rap",
@@ -417,14 +417,6 @@ class TOPbasePhotoionizationDatabase:
 
     sections: tuple[TOPbaseLevelPhotoionization, ...]
     source: str
-    # Model atoms contain aggregate superlevels without native constituent
-    # identities. Retain their source E/g as an explicitly approximate state.
-    # Strict audits can reject these instead of inferring any membership.
-    unmapped_population_policy: Literal["effective-level", "strict"] = "effective-level"
-
-    def __post_init__(self) -> None:
-        if self.unmapped_population_policy not in ("effective-level", "strict"):
-            raise ValueError("TOPbase population policy must be 'effective-level' or 'strict'")
 
     @property
     def elements(self) -> frozenset[str]:
@@ -1477,9 +1469,6 @@ def merge_topbase_photoionization_databases(
 
     if not databases:
         raise ValueError("at least one photoionization database is required")
-    policies = {database.unmapped_population_policy for database in databases}
-    if len(policies) != 1:
-        raise ValueError("cannot merge TOPbase databases with different population policies")
     sections: list[TOPbaseLevelPhotoionization] = []
     occupied: set[tuple[str, int]] = set()
     for database in databases:
@@ -1492,7 +1481,6 @@ def merge_topbase_photoionization_databases(
     return TOPbasePhotoionizationDatabase(
         tuple(sections),
         " + ".join(database.source for database in databases),
-        unmapped_population_policy=databases[0].unmapped_population_policy,
     )
 
 
@@ -1555,7 +1543,7 @@ def topbase_population_provenance(
     database: TOPbasePhotoionizationDatabase,
     atomic_database: AtomicDatabase | None,
 ) -> dict[str, object]:
-    """Describe the nonideal population policy and section identity coverage.
+    """Describe the nonideal population treatment and section identity coverage.
 
     Counts refer to cross-section sections, not necessarily unique lower
     states: one lower state can have several parent-continuum channels.
@@ -1574,7 +1562,7 @@ def topbase_population_provenance(
         else:
             unresolved += 1
     return {
-        "nonideal_unmapped_population_policy": database.unmapped_population_policy,
+        "nonideal_unmapped_population_policy": "effective-level",
         "section_count": len(database.sections),
         "native_level_sections": fine,
         "native_LS_term_sections": term,
@@ -1592,8 +1580,6 @@ def topbase_population_provenance(
             "from true ionization binding and shell-mean neutral radius; effective "
             "model-level approximation, not exact native-partition or constituent "
             "superlevel normalization"
-            if database.unmapped_population_policy == "effective-level"
-            else "rejected in nonideal states until native level identity is supplied"
         ),
         "ideal_population": "unchanged source-model Boltzmann factor divided by native partition",
     }
@@ -1620,8 +1606,6 @@ def topbase_lte_level_population(
     section: TOPbaseLevelPhotoionization,
     metal_state: MetalLTEState,
     temperature_kelvin: ArrayLike,
-    *,
-    unmapped_population_policy: Literal["effective-level", "strict"] = "effective-level",
 ) -> FloatArray:
     """Populate a photoionization level with the partition's occupation rule.
 
@@ -1633,12 +1617,9 @@ def topbase_lte_level_population(
     the true lower binding ``I_ion - E_level`` and the native shell-mean
     neutral radius. This effective-state approximation does not recover an
     unknown superlevel constituent list or ensure exact native-Q population
-    normalization for aggregates. ``strict`` rejects unresolved identities.
-    A channel opening to an excited parent is not the lower binding energy.
+    normalization for aggregates.  A channel opening to an excited parent is not the lower binding energy.
     """
 
-    if unmapped_population_policy not in ("effective-level", "strict"):
-        raise ValueError("TOPbase population policy must be 'effective-level' or 'strict'")
     temperature = np.asarray(temperature_kelvin, dtype=np.float64)
     weight = (
         section.statistical_weight
@@ -1655,13 +1636,6 @@ def topbase_lte_level_population(
         return sum(
             metal_lte_level_population(ion, level, metal_state, temperature)
             for level in levels
-        )
-    if unmapped_population_policy == "strict":
-        raise ValueError(
-            f"TOPbase {section.element} {section.charge:+d} model level "
-            f"{section.level_index} has no unique native level/LS-term "
-            "identity under the strict population policy; supply a physical "
-            "mapping or explicitly select the effective-level approximation"
         )
     binding = float(ion.ionization_energy_ev - section.excitation_energy_ev)
     if not np.isfinite(binding) or binding <= 0.0:
@@ -1712,7 +1686,6 @@ def topbase_bound_free_mass_absorption_coefficient(
             continue
         lower_population = topbase_lte_level_population(
             section, metal_state, atmosphere.temperature,
-            unmapped_population_policy=database.unmapped_population_policy,
         )
         result += (
             section.cross_section(photon_energy)[:, np.newaxis]
@@ -1732,7 +1705,6 @@ def topbase_dissolved_level_pseudocontinuum_mass_absorption_coefficient(
     elements: Iterable[str] = ("O", "Mg"),
     correlated_microfields: bool = True,
     upper_level_offset: float = 3.0,
-    continuum_cutoff_probability: float | None = None,
 ) -> FloatArray:
     """Return a DAM/HM continuation of level-resolved metal continua.
 
@@ -1764,14 +1736,6 @@ def topbase_dissolved_level_pseudocontinuum_mass_absorption_coefficient(
         raise ValueError("wavelength_angstrom must be a finite positive 1D array")
     if not np.isfinite(upper_level_offset) or upper_level_offset <= 0.0:
         raise ValueError("upper_level_offset must be finite and positive")
-    if (
-        continuum_cutoff_probability is not None
-        and (
-            not np.isfinite(continuum_cutoff_probability)
-            or not 0.0 < continuum_cutoff_probability < 1.0
-        )
-    ):
-        raise ValueError("the continuum-cutoff probability must lie in (0, 1)")
     selected_elements = {_canonical_element(element) for element in elements}
     result = np.zeros((wavelength.size, atmosphere.n_depth), dtype=np.float64)
     photon_energy = (
@@ -1856,10 +1820,6 @@ def topbase_dissolved_level_pseudocontinuum_mass_absorption_coefficient(
             0.0,
             1.0,
         )
-        if continuum_cutoff_probability is not None:
-            bound_survival = (
-                bound_survival >= continuum_cutoff_probability
-            ).astype(np.float64)
         dissolved_fraction = 1.0 - bound_survival
         threshold_cross_section = float(
             section.cross_section(np.asarray([threshold]))[0]
@@ -1875,7 +1835,6 @@ def topbase_dissolved_level_pseudocontinuum_mass_absorption_coefficient(
         )
         lower_population = topbase_lte_level_population(
             section, metal_state, atmosphere.temperature,
-            unmapped_population_policy=database.unmapped_population_policy,
         )
         stimulated = -np.expm1(
             -selected_photon_energy[:, np.newaxis]
@@ -2740,23 +2699,14 @@ def _metal_opacity(
     line_transition_keys: Iterable[tuple[str, int, int, int]] | None = None,
     microturbulent_velocity_kms: float = 0.0,
     include_classical_electron_stark: bool = True,
-    classical_electron_stark_scale: float = 1.0,
-    classical_electron_stark_scale_by_ion: Mapping[tuple[str, int], float] | None = None,
     include_oxygen_i_series_stark: bool = False,
-    oxygen_i_series_stark_minimum_effective_n: float | None = None,
-    include_oxygen_i_quasistatic_microfields: bool = False,
     include_linear_stark_quasistatic: bool = False,
     include_rydberg_dissolution: bool = False,
-    rydberg_dissolution_cutoff_probability: float | None = None,
     include_metal_series_pseudocontinuum: bool = False,
-    metal_series_pseudocontinuum_method: str = "topbase",
     metal_series_pseudocontinuum_elements: Iterable[str] = ("O", "Mg"),
     rydberg_correlated_microfields: bool = True,
-    rydberg_neutral_perturbers: bool = False,
     topbase_photoionization_database: TOPbasePhotoionizationDatabase | None = None,
     profile_edge_optical_depth: float | None = None,
-    profile_edge_optical_depth_elements: Iterable[str] | None = None,
-    profile_edge_optical_depth_ions: Iterable[tuple[str, int]] | None = None,
     profile_support_maximum_rosseland_optical_depth: float = 2.0,
     profile_support_maximum_half_window_angstrom: float = 100.0,
     metal_lines_only: bool = False,
@@ -2796,10 +2746,7 @@ def _metal_opacity(
             state,
             topbase_photoionization_database,
         )
-        if (
-            include_metal_series_pseudocontinuum
-            and metal_series_pseudocontinuum_method == "topbase"
-        ):
+        if include_metal_series_pseudocontinuum:
             absorption += (
                 topbase_dissolved_level_pseudocontinuum_mass_absorption_coefficient(
                     atmosphere,
@@ -2808,29 +2755,7 @@ def _metal_opacity(
                     topbase_photoionization_database,
                     elements=metal_series_pseudocontinuum_elements,
                     correlated_microfields=rydberg_correlated_microfields,
-                    continuum_cutoff_probability=(
-                        rydberg_dissolution_cutoff_probability
-                    ),
                 )
-            )
-        elif (
-            include_metal_series_pseudocontinuum
-            and metal_series_pseudocontinuum_method == "line-strength"
-        ):
-            absorption += oxygen_i_dissolved_series_mass_absorption_coefficient(
-                atmosphere,
-                wavelength,
-                atomic_database,
-                state,
-                correlated_microfields=rydberg_correlated_microfields,
-                continuum_cutoff_probability=(
-                    rydberg_dissolution_cutoff_probability
-                ),
-            )
-        elif include_metal_series_pseudocontinuum:
-            raise ValueError(
-                "metal_series_pseudocontinuum_method must be 'topbase' "
-                "or 'line-strength'"
             )
     if not metal_lines_only:
         absorption += light_metal_free_free_mass_absorption_coefficient(
@@ -2846,35 +2771,15 @@ def _metal_opacity(
             maximum_lines=maximum_lines,
             microturbulent_velocity_kms=microturbulent_velocity_kms,
             include_classical_electron_stark=include_classical_electron_stark,
-            classical_electron_stark_scale=classical_electron_stark_scale,
-            classical_electron_stark_scale_by_ion=(
-                classical_electron_stark_scale_by_ion
-            ),
             include_oxygen_i_series_stark=include_oxygen_i_series_stark,
-            oxygen_i_series_stark_minimum_effective_n=(
-                oxygen_i_series_stark_minimum_effective_n
-            ),
-            include_oxygen_i_quasistatic_microfields=(
-                include_oxygen_i_quasistatic_microfields
-            ),
             include_linear_stark_quasistatic=include_linear_stark_quasistatic,
             mg_ii_kurucz_series_widths=True,
             include_rydberg_dissolution=include_rydberg_dissolution,
-            rydberg_dissolution_cutoff_probability=(
-                rydberg_dissolution_cutoff_probability
-            ),
             # Dissolve lines only where the dissolved strength is returned
-            # as the level-resolved pseudo-continuum below.
+            # as the level-resolved pseudo-continuum above.
             rydberg_dissolution_elements=tuple(metal_series_pseudocontinuum_elements),
             rydberg_correlated_microfields=rydberg_correlated_microfields,
-            rydberg_neutral_perturbers=rydberg_neutral_perturbers,
             profile_edge_optical_depth=profile_edge_optical_depth,
-            profile_edge_optical_depth_elements=(
-                profile_edge_optical_depth_elements
-            ),
-            profile_edge_optical_depth_ions=(
-                profile_edge_optical_depth_ions
-            ),
             profile_support_maximum_rosseland_optical_depth=(
                 profile_support_maximum_rosseland_optical_depth
             ),
@@ -2916,37 +2821,34 @@ def _structure_metal_lines(
     maximum_lines: int | None,
     *,
     reference_element: str = "C",
-    flux_weighted_line_ranking: bool = True,
 ) -> list[tuple[AtomicIon, AtomicTransition]]:
     """Select the fixed, flux-ranked line set used by a D6 structure run."""
 
-    ion_stage_weight = None
-    if flux_weighted_line_ranking:
-        selection_state = bulk_metal_lte_state(
-            seed,
-            atomic_database,
-            abundances,
-            reference_element=reference_element,
-        )
-        line_forming_depth = (
-            (seed.rosseland_optical_depth >= 1.0e-4)
-            & (seed.rosseland_optical_depth <= 30.0)
-        )
-        if not np.any(line_forming_depth):
-            line_forming_depth = np.ones(seed.n_depth, dtype=bool)
-        ion_stage_weight = {
-            (element, charge): float(np.max(
-                populations[charge, line_forming_depth]
-                / np.maximum(
-                    selection_state.element_number_density[element][
-                        line_forming_depth
-                    ],
-                    np.finfo(np.float64).tiny,
-                )
-            ))
-            for element, populations in selection_state.ion_number_density.items()
-            for charge in range(populations.shape[0])
-        }
+    selection_state = bulk_metal_lte_state(
+        seed,
+        atomic_database,
+        abundances,
+        reference_element=reference_element,
+    )
+    line_forming_depth = (
+        (seed.rosseland_optical_depth >= 1.0e-4)
+        & (seed.rosseland_optical_depth <= 30.0)
+    )
+    if not np.any(line_forming_depth):
+        line_forming_depth = np.ones(seed.n_depth, dtype=bool)
+    ion_stage_weight = {
+        (element, charge): float(np.max(
+            populations[charge, line_forming_depth]
+            / np.maximum(
+                selection_state.element_number_density[element][
+                    line_forming_depth
+                ],
+                np.finfo(np.float64).tiny,
+            )
+        ))
+        for element, populations in selection_state.ion_number_density.items()
+        for charge in range(populations.shape[0])
+    }
     return selected_metal_lines(
         atomic_database,
         split_bulk_light_abundances(abundances)[0],
@@ -2956,7 +2858,7 @@ def _structure_metal_lines(
         maximum_lines,
         seed.effective_temperature,
         ion_stage_weight,
-        flux_weighted=flux_weighted_line_ranking,
+        flux_weighted=True,
     )
 
 
@@ -2969,7 +2871,6 @@ def _structure_wavelength_grid(
     maximum_lines: int | None,
     *,
     reference_element: str = "C",
-    flux_weighted_line_ranking: bool = True,
     microturbulent_velocity_kms: float = 0.0,
     selected_lines: Iterable[tuple[AtomicIon, AtomicTransition]] | None = None,
 ) -> FloatArray:
@@ -2990,7 +2891,6 @@ def _structure_wavelength_grid(
             minimum_oscillator_strength,
             maximum_lines,
             reference_element=reference_element,
-            flux_weighted_line_ranking=flux_weighted_line_ranking,
         )
     )
     _, log_hydrogen, log_helium = split_bulk_light_abundances(abundances)
@@ -3265,7 +3165,6 @@ def radiative_equilibrium_d6_atmosphere(
     minimum_metal_oscillator_strength: float = 1.0e-4,
     maximum_metal_lines: int | None = 25_000,
     microturbulent_velocity_kms: float = 0.0,
-    flux_weighted_structure_line_ranking: bool = True,
     include_rydberg_dissolution: bool = True,
     include_metal_series_pseudocontinuum: bool = True,
     metal_series_pseudocontinuum_elements: Iterable[str] = ("O", "Mg"),
@@ -3401,7 +3300,6 @@ def radiative_equilibrium_d6_atmosphere(
         minimum_metal_oscillator_strength,
         maximum_metal_lines,
         reference_element=reference_element,
-        flux_weighted_line_ranking=flux_weighted_structure_line_ranking,
     )
     structure_line_transition_keys = tuple(
         (ion.element, ion.charge, line.lower_index, line.upper_index)
@@ -3415,7 +3313,6 @@ def radiative_equilibrium_d6_atmosphere(
         minimum_metal_oscillator_strength,
         maximum_metal_lines,
         reference_element=reference_element,
-        flux_weighted_line_ranking=flux_weighted_structure_line_ranking,
         microturbulent_velocity_kms=microturbulent_velocity_kms,
         selected_lines=structure_lines,
     )
@@ -3536,8 +3433,6 @@ def radiative_equilibrium_d6_atmosphere(
             "microturbulent_velocity_kms": float(microturbulent_velocity_kms),
             "structure_line_ranking": (
                 "abundance-ion-population-lower-level-Planck-flux"
-                if flux_weighted_structure_line_ranking
-                else "legacy-abundance-lower-level"
             ),
             "metal_rydberg_dissolution": bool(include_rydberg_dissolution),
             "metal_series_pseudocontinuum": bool(

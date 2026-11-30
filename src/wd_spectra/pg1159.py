@@ -1,11 +1,12 @@
 """Hot homogeneous He/C/O atmospheres for PG 1159 stars.
 
-The first implementation couples a bulk He/C/O fixed-pressure EOS to the
-existing term-resolved helium NLTE atom.  Carbon and oxygen ion stages are
-solved in statistical equilibrium, and a reduced explicit C III--V atom
-provides the diagnostic optical carbon-line source functions.  The common
-interface keeps their opacity inside the NLTE atmosphere loop so this model
-can be progressively enlarged without another atmosphere driver.
+:class:`PG1159NLTEModel` couples a bulk He/C/O fixed-pressure EOS to the
+term-resolved He I/He II NLTE atom of :mod:`wd_spectra._pg1159_helium`.
+Carbon and oxygen ion stages and their reduced term atoms are solved in
+statistical equilibrium, and their opacity enters every temperature update.
+Other elements are ion-stage NLTE passengers: their populations are solved
+in the He/C/O radiation field and their opacity enters only the formal
+spectrum.  :mod:`wd_spectra._pg1159_builder` assembles the production atoms.
 """
 
 from __future__ import annotations
@@ -998,9 +999,8 @@ def _pg1159_nlte_charge_feedback(
 
 # Shared immutable defaults for PG1159NLTEModel.  Python >= 3.11 rejects
 # unhashable dataclass defaults such as MappingProxyType, so the fields use
-# default factories that return these same objects: every instance still
-# shares one read-only mapping, exactly as with the former plain defaults.
-_EMPTY_MAPPING: Mapping = MappingProxyType({})
+# default factories that return these same objects: every instance shares
+# one read-only mapping.
 _DEFAULT_CARBON_LEVELS_PER_CHARGE: Mapping[int, int] = MappingProxyType(
     {2: 6, 3: 54, 4: 1}
 )
@@ -1013,12 +1013,11 @@ _DEFAULT_OXYGEN_LEVELS_PER_CHARGE: Mapping[int, int] = MappingProxyType(
 class PG1159NLTEModel:
     """Reduced He/C/O NLTE provider for the common atmosphere loop.
 
-    This is a controlled first milestone, not yet a complete PG 1159 atom:
-    helium, C/O ion stages, selected C III--V levels, and the O VI optical
-    system embedded between O V/O VII reservoirs are solved in statistical
-    equilibrium.  Levels outside the reduced atoms retain their LTE
-    distribution within each NLTE ion stage.  All C/O opacity participates
-    in every temperature update.
+    Helium, the C/O ion stages, and the reduced C and O term atoms (the
+    production builder uses TMAD C III--V and O III--VII atoms) are solved in
+    statistical equilibrium.  Levels outside the reduced atoms retain their
+    LTE distribution within each NLTE ion stage.  All C/O opacity
+    participates in every temperature update.
     """
 
     helium_model: CoupledHeliumNLTEModel
@@ -1029,9 +1028,7 @@ class PG1159NLTEModel:
     photoionization_database: VernerPhotoionizationDatabase | None = None
     minimum_metal_oscillator_strength: float = 1.0e-6
     maximum_metal_lines: int | None = 20_000
-    maximum_population_trace_lines: int | None = 5_000
     nlte_metal_elements: tuple[str, ...] = ("C", "O")
-    trace_opacity_in_population_radiation: bool = False
     include_static_linear_stark: bool = True
     include_semiclassical_ovi_stark_widths: bool = False
     hydrogenic_linear_stark_components: bool = False
@@ -1040,7 +1037,6 @@ class PG1159NLTEModel:
     # deepens it automatically when the boundary cell stalls the Newton solve.
     atmosphere_local_energy_minimum_rosseland_depth: float = 1.0e-5
     strong_uv_resonance_core_optical_depth: float = 1.0e3
-    solve_oxygen_levels_nlte: bool = True
     carbon_levels_per_charge: Mapping[int, int] = field(
         default_factory=lambda: _DEFAULT_CARBON_LEVELS_PER_CHARGE
     )
@@ -1107,12 +1103,6 @@ class PG1159NLTEModel:
     oxygen_photoionization_threshold_data: Mapping[
         int, TlustyPhotoionizationThresholdData
     ] | None = None
-    trace_photoionization_threshold_data: Mapping[
-        tuple[str, int], TlustyPhotoionizationThresholdData
-    ] = field(default_factory=lambda: _EMPTY_MAPPING)
-    ion_stage_range_overrides: Mapping[
-        str, tuple[int, int]
-    ] = field(default_factory=lambda: _EMPTY_MAPPING)
     ionization_wavelength_points: int = 360
     metal_rate_line_velocity_samples_kms: tuple[float, ...] | None = None
     population_nlte_fraction: float = 1.0
@@ -1134,7 +1124,6 @@ class PG1159NLTEModel:
     # bolometric flux profile directly.  Initializer stages retain the cheap
     # operator-split map and override this flag in the structure driver.
     use_pg1159_response_jacobian: bool = False
-    pg1159_population_response_probes: int = 1
 
     @property
     def name(self) -> str:
@@ -1200,11 +1189,6 @@ class PG1159NLTEModel:
             raise ValueError("coupled_population_acceleration_depth must be zero or at least two")
         if self.metal_population_iterations < 1:
             raise ValueError("metal_population_iterations must be positive")
-        if (
-            self.maximum_population_trace_lines is not None
-            and self.maximum_population_trace_lines < 1
-        ):
-            raise ValueError("maximum_population_trace_lines must be positive")
         if not 1 <= self.metal_population_minimum_iterations <= self.metal_population_iterations:
             raise ValueError(
                 "metal_population_minimum_iterations must lie between 1 and the maximum"
@@ -1300,9 +1284,6 @@ class PG1159NLTEModel:
                 self.photoionization_database,
                 elements=self.nlte_metal_elements,
                 n_wavelength=self.ionization_wavelength_points,
-                photoionization_threshold_data=(
-                    self.trace_photoionization_threshold_data
-                ),
             ),
             reduced_light_metal_wavelength(
                 (
@@ -1327,29 +1308,28 @@ class PG1159NLTEModel:
                 ),
             ),
         ]
-        if self.solve_oxygen_levels_nlte:
-            wavelength_parts.append(reduced_light_metal_wavelength(
-                (
-                    self.atomic_database
-                    if self.oxygen_population_atomic_database is None
-                    else self.oxygen_population_atomic_database
-                ),
-                "O",
-                self.oxygen_levels_per_charge,
-                n_continuum_wavelength=self.ionization_wavelength_points,
-                photoionization_threshold_data=(
-                    self.oxygen_photoionization_threshold_data
-                ),
-                lte_bound_bound_couplings=(
-                    self.oxygen_lte_bound_bound_couplings
-                ),
-                effective_dielectronic_couplings=(
-                    self.oxygen_effective_dielectronic_couplings
-                ),
-                line_velocity_samples_kms=(
-                    self.metal_rate_line_velocity_samples_kms
-                ),
-            ))
+        wavelength_parts.append(reduced_light_metal_wavelength(
+            (
+                self.atomic_database
+                if self.oxygen_population_atomic_database is None
+                else self.oxygen_population_atomic_database
+            ),
+            "O",
+            self.oxygen_levels_per_charge,
+            n_continuum_wavelength=self.ionization_wavelength_points,
+            photoionization_threshold_data=(
+                self.oxygen_photoionization_threshold_data
+            ),
+            lte_bound_bound_couplings=(
+                self.oxygen_lte_bound_bound_couplings
+            ),
+            effective_dielectronic_couplings=(
+                self.oxygen_effective_dielectronic_couplings
+            ),
+            line_velocity_samples_kms=(
+                self.metal_rate_line_velocity_samples_kms
+            ),
+        ))
         helium_neutral_wavelength = (
             default_neutral_helium_continuum_wavelength()
         )
@@ -1403,44 +1383,10 @@ class PG1159NLTEModel:
                 free_free_charges,
             )
         )
-        trace_elements = set(metal_state.log_number_abundance) - set(
-            self.nlte_metal_elements
-        )
+        # Only C and O opacity enters the population radiation field.  Other
+        # elements are passenger populations solved in that field; the final
+        # formal transfer includes their NLTE opacity.
         non_c_o_elements = set(metal_state.log_number_abundance) - {"C", "O"}
-        population_feedback_elements = (
-            set(self.nlte_metal_elements)
-            if self.trace_opacity_in_population_radiation
-            else {"C", "O"}
-        )
-        # Trace species remain in LTE during the present C/O solve.  At
-        # fixed structure their opacity is therefore invariant across
-        # the outer population iteration; evaluating tens of thousands
-        # of iron-group profiles on every C/O update was pure duplicate
-        # work and made trace-blanketed validation prohibitively slow.
-        trace_bound_free_opacity = np.zeros_like(planck)
-        trace_line_opacity = np.zeros_like(planck)
-        if trace_elements and self.trace_opacity_in_population_radiation:
-            trace_bound_free_opacity = (
-                metal_bound_free_mass_absorption_coefficient(
-                    composed,
-                    ionization_wavelength,
-                    self.atomic_database,
-                    metal_state,
-                    self.photoionization_database,
-                    excluded_elements=self.nlte_metal_elements,
-                )
-            )
-            trace_line_opacity = metal_line_mass_absorption_coefficient(
-                composed,
-                ionization_wavelength,
-                self.atomic_database,
-                metal_state,
-                minimum_oscillator_strength=(
-                    self.minimum_metal_oscillator_strength
-                ),
-                maximum_lines=self.maximum_population_trace_lines,
-                excluded_elements=self.nlte_metal_elements,
-            )
         helium_transfer_options = ({'_cache':PG1159HeliumTransferCache(composed,ionization_wavelength)}
             if isinstance(self.helium_model,CoupledHeliumNLTEModel) else {})
         for iteration in range(self.metal_population_iterations):
@@ -1453,11 +1399,7 @@ class PG1159NLTEModel:
                     composed, ionization_wavelength, helium_state, **helium_transfer_options
                 )
                 if light_metal_state is None:
-                    excluded_from_initial_field = (
-                        ()
-                        if self.trace_opacity_in_population_radiation
-                        else tuple(non_c_o_elements)
-                    )
+                    excluded_from_initial_field = tuple(non_c_o_elements)
                     metal_bound_free = metal_bound_free_mass_absorption_coefficient(
                         composed,
                         ionization_wavelength,
@@ -1604,73 +1546,13 @@ class PG1159NLTEModel:
                         metal_emissivity += local_bound_free_emissivity
                         metal_lines += local_lines
                         metal_line_emissivity += local_line_emissivity
-                    # The optional research feedback mode lets ion-only
-                    # trace species contribute opacity to their own SE
-                    # radiation field. In the public trace approximation
-                    # they remain passenger populations and this set is
-                    # deliberately empty; the final formal transfer still
-                    # includes their NLTE opacity.
-                    ion_only_elements = tuple(
-                        element
-                        for element in self.nlte_metal_elements
-                        if element not in {"C", "O"}
-                        and element in metal_state.log_number_abundance
-                        and element in population_feedback_elements
-                    )
-                    if ion_only_elements:
-                        local_bound_free, local_bound_free_emissivity = (
-                            light_metal_bound_free_nlte_coefficients(
-                                composed,
-                                ionization_wavelength,
-                                self.atomic_database,
-                                metal_state,
-                                self.photoionization_database,
-                                combined_ion_departure,
-                                elements=ion_only_elements,
-                            )
-                        )
-                        local_lines, local_line_emissivity = (
-                            hot_metal_line_nlte_coefficients(
-                                composed,
-                                ionization_wavelength,
-                                self.atomic_database,
-                                metal_state,
-                                combined_ion_departure,
-                                minimum_oscillator_strength=(
-                                    self.minimum_metal_oscillator_strength
-                                ),
-                                maximum_lines=self.maximum_population_trace_lines,
-                                include_static_linear_stark=(
-                                    self.include_static_linear_stark
-                                ),
-                                include_semiclassical_ovi_stark_widths=(
-                                    self.include_semiclassical_ovi_stark_widths
-                                ),
-                                strong_uv_resonance_core_optical_depth=(
-                                    self.strong_uv_resonance_core_optical_depth
-                                ),
-                                elements=ion_only_elements,
-                                hydrogenic_linear_stark_components=(
-                                    self.hydrogenic_linear_stark_components
-                                ),
-                            )
-                        )
-                        metal_bound_free += local_bound_free
-                        metal_emissivity += local_bound_free_emissivity
-                        metal_lines += local_lines
-                        metal_line_emissivity += local_line_emissivity
-                    if trace_elements and self.trace_opacity_in_population_radiation:
-                        metal_bound_free += trace_bound_free_opacity
-                        metal_emissivity += trace_bound_free_opacity * planck
-                        metal_lines += trace_line_opacity
-                        metal_line_emissivity += trace_line_opacity * planck
                 metal_free_free = (
                     light_metal_free_free_mass_absorption_coefficient(
                         composed,
                         ionization_wavelength,
                         metal_state,
                         free_free_departure,
-                        elements=tuple(sorted(population_feedback_elements)),
+                        elements=("C", "O"),
                         precomputed_charge_kernel=(
                             metal_free_free_charge_kernel
                         ),
@@ -1785,7 +1667,6 @@ class PG1159NLTEModel:
                     relative_floor=self.helium_population_relative_floor,
                 )
             )
-            next_oxygen_level_state = None
             next_light_metal_state = solve_light_metal_ionization_nlte(
                 composed,
                 self.atomic_database,
@@ -1798,12 +1679,6 @@ class PG1159NLTEModel:
                     self.minimum_active_lte_ion_fraction
                 ),
                 active_ion_stage_margin=self.active_ion_stage_margin,
-                photoionization_threshold_data=(
-                    self.trace_photoionization_threshold_data
-                ),
-                active_stage_range_overrides=(
-                    self.ion_stage_range_overrides
-                ),
             )
             next_carbon_level_state = solve_reduced_light_metal_levels_nlte(
                 composed,
@@ -1846,48 +1721,47 @@ class PG1159NLTEModel:
                 ),
                 previous_population_state=carbon_level_state,
             )
-            if self.solve_oxygen_levels_nlte:
-                next_oxygen_level_state = solve_reduced_light_metal_levels_nlte(
-                    composed,
-                    (
-                        self.atomic_database
-                        if self.oxygen_population_atomic_database is None
-                        else self.oxygen_population_atomic_database
-                    ),
-                    metal_state,
-                    self.photoionization_database,
-                    ionization_wavelength,
-                    field.mean_intensity,
-                    "O",
-                    self.oxygen_levels_per_charge,
-                    photoionization_threshold_data=(
-                        self.oxygen_photoionization_threshold_data
-                    ),
-                    formal_level_mapping=(
-                        self.oxygen_formal_level_mapping
-                    ),
-                    formal_lte_parent_mapping=(
-                        self.oxygen_formal_lte_parent_mapping
-                    ),
-                    continuum_parent_mapping=(
-                        self.oxygen_continuum_parent_mapping
-                    ),
-                    lte_level_reservoir=self.oxygen_lte_level_reservoir,
-                    lte_bound_bound_couplings=(
-                        self.oxygen_lte_bound_bound_couplings
-                    ),
-                    effective_dielectronic_couplings=(
-                        self.oxygen_effective_dielectronic_couplings
-                    ),
-                    collision_data=self.oxygen_collision_data,
-                    include_semiclassical_ovi_stark_widths=(
-                        self.include_semiclassical_ovi_stark_widths
-                    ),
-                    hydrogenic_linear_stark_components=(
-                        self.hydrogenic_linear_stark_components
-                    ),
-                    previous_population_state=oxygen_level_state,
-                )
+            next_oxygen_level_state = solve_reduced_light_metal_levels_nlte(
+                composed,
+                (
+                    self.atomic_database
+                    if self.oxygen_population_atomic_database is None
+                    else self.oxygen_population_atomic_database
+                ),
+                metal_state,
+                self.photoionization_database,
+                ionization_wavelength,
+                field.mean_intensity,
+                "O",
+                self.oxygen_levels_per_charge,
+                photoionization_threshold_data=(
+                    self.oxygen_photoionization_threshold_data
+                ),
+                formal_level_mapping=(
+                    self.oxygen_formal_level_mapping
+                ),
+                formal_lte_parent_mapping=(
+                    self.oxygen_formal_lte_parent_mapping
+                ),
+                continuum_parent_mapping=(
+                    self.oxygen_continuum_parent_mapping
+                ),
+                lte_level_reservoir=self.oxygen_lte_level_reservoir,
+                lte_bound_bound_couplings=(
+                    self.oxygen_lte_bound_bound_couplings
+                ),
+                effective_dielectronic_couplings=(
+                    self.oxygen_effective_dielectronic_couplings
+                ),
+                collision_data=self.oxygen_collision_data,
+                include_semiclassical_ovi_stark_widths=(
+                    self.include_semiclassical_ovi_stark_widths
+                ),
+                hydrogenic_linear_stark_components=(
+                    self.hydrogenic_linear_stark_components
+                ),
+                previous_population_state=oxygen_level_state,
+            )
             if light_metal_state is None:
                 light_metal_state = next_light_metal_state
                 carbon_level_state = next_carbon_level_state
@@ -2041,10 +1915,7 @@ class PG1159NLTEModel:
                             ),
                         )
                     effective_population_damping = trial_damping
-                if (
-                    not self.trace_opacity_in_population_radiation
-                    and next_light_metal_state is not None
-                ):
+                if next_light_metal_state is not None:
                     passenger_elements = tuple(
                         element
                         for element in self.nlte_metal_elements
@@ -2385,13 +2256,6 @@ class PG1159NLTEModel:
                     self.minimum_active_lte_ion_fraction
                 ),
                 "active_ion_stage_margin": self.active_ion_stage_margin,
-                "ion_stage_range_overrides": dict(
-                    self.ion_stage_range_overrides
-                ),
-                "trace_opacity_in_population_radiation": (
-                    self.trace_opacity_in_population_radiation
-                ),
-                "population_trace_line_limit": self.maximum_population_trace_lines,
             },
             trace_level_states=trace_level_states,
         )

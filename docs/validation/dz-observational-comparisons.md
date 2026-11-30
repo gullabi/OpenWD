@@ -5,10 +5,11 @@
 These comparisons use published effective temperatures (Teff), surface
 gravities and abundances. No parameter or abundance is fitted. The commands
 compute new models with the current defaults. Their spectra can differ
-from the figures. Apart from LSPM J0207+3331, the figures were computed before
-the 2026-11-02 change of the strong-line default
-(`strong_line_atomic_data="stout"`); the [Sr and NIST note](../development/strontium.md)
-gives the size of that change for these stars.
+from the figures. Apart from LSPM J0207+3331, the figures were computed with
+the Stout oscillator strengths alone, without the NIST ASD values that the DZ
+and DAZ presets now substitute for matched transitions; the
+[Sr and NIST note](../development/strontium.md) gives the size of that
+difference for these stars.
 
 ## Paper comparisons
 

@@ -1,10 +1,11 @@
-"""Automatic, auditable workflow dispatch with isolated cool-model workers.
+"""Automatic, auditable workflow dispatch.
 
-Existing compute_da/db/dab/dz remain explicit presets. run_model is the
-automatic file-oriented entry point. Packaged cool callbacks run in a
-child process; DQ's package-local adapters also run in an isolated worker.
-No failed solver selects another EOS, no saved atmosphere is discovered
-automatically, and no flux is scaled.
+The compute_* functions remain explicit presets. run_model is the automatic
+file-oriented entry point: it selects the physics, records the request, and
+runs the model. The dense-helium DB worker (wd_spectra._cool.run_cool_db)
+runs in a child process; compute_dq also runs its adapters in an isolated
+worker. No failed solver selects another EOS, no saved atmosphere is
+discovered automatically, and no flux is scaled.
 """
 
 from __future__ import annotations
@@ -96,12 +97,12 @@ def _cool_commands(config, selection, directory):
         raise ValueError('The automatic cool workflow currently requires quality="production"; no different resolution is substituted')
     if config.mixing_length_alpha != type(config)().mixing_length_alpha:
         raise ValueError(
-            "Automatic cool workflow does not implement an override of mixing_length_alpha; use an explicit preset for controlled experiments"
+            "The dense-helium workflow does not implement an override of mixing_length_alpha; no other value is substituted"
         )
     temperature = str(int(config.effective_temperature))
     if float(temperature) != config.effective_temperature:
         raise ValueError(
-            "Preserved cool drivers currently require integer-K input; no temperature rounding is applied"
+            "The dense-helium workflow requires integer-K input; no temperature rounding is applied"
         )
     worker = directory / "worker"
     # Importing this command factory is unnecessary: keep the recipe in
@@ -116,13 +117,12 @@ def _cool_commands(config, selection, directory):
             str(worker),
             "--allow-unqualified",
         ]
-    ], worker / temperature / "experimental-spectrum.txt"
+    ], worker / temperature / "spectrum.txt"
 
 
 def _molecular_dab_config(config, data, research_data):
     """Enable the in-process molecular closure with the checksum-pinned CIA table."""
-    from .._cool.check_data import SHA256
-    import hashlib
+    from .._cool.molecular_dab_data import FILENAME, SHA256, file_sha256
 
     if config.h2_he_cia_path is not None:
         path = Path(config.h2_he_cia_path).expanduser().resolve()
@@ -134,17 +134,13 @@ def _molecular_dab_config(config, data, research_data):
             if research_data is not None
             else data.cache / "molecular-opacity"
         )
-        path = root / "H2-He_2011.cia"
+        path = root / FILENAME
     if not path.is_file():
         raise FileNotFoundError(
-            f"Molecular DAB requires HITRAN H2-He_2011.cia at {path}; "
-            "see research/cool_models/README.md#additional-molecular-dab-data"
+            f"Molecular DAB requires HITRAN {FILENAME} at {path}; "
+            "see docs/installation.md#external-data"
         )
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    if digest.hexdigest() != SHA256["H2-He_2011.cia"]:
+    if file_sha256(path) != SHA256[FILENAME]:
         raise ValueError(f"{path}: differs from the checksum-pinned H2-He table; no replacement used")
     return replace(config, include_molecules=True, h2_he_cia_path=str(path))
 
@@ -194,18 +190,15 @@ def run_model(
     requested = config
     if isinstance(config, DABConfig) and selection.diagnostics.get("include_molecules"):
         config = _molecular_dab_config(config, data, research_data)
-    # Every worker imports this installed package and runs in its own process.
+    # The dense-helium worker imports this installed package and runs in its
+    # own single-threaded process.
     isolated_worker = selection.workflow == "dense-db"
     if isolated_worker:
         if wave is not None or iteration_callback is not None:
-            raise ValueError("Cool workers currently use their qualified output grid and stdout progress")
+            raise ValueError("The dense-helium worker uses its own output grid and reports progress to stdout")
         commands, spectrum_path = _cool_commands(config, selection, directory)
         environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])
         environment["OPENWD_DATA"] = str(data.root)
-        if research_data is not None:
-            environment["OPENWD_RESEARCH_DATA"] = str(
-                Path(research_data).expanduser().resolve()
-            )
         for key in (
             "OMP_NUM_THREADS",
             "OPENBLAS_NUM_THREADS",
@@ -221,7 +214,11 @@ def run_model(
         initial_checkpoint=None,
         cold_start=True,
         data_directory=str(data.root),
-        research_data_directory=environment.get("OPENWD_RESEARCH_DATA"),
+        research_data_directory=(
+            str(Path(research_data).expanduser().resolve())
+            if research_data is not None
+            else os.environ.get("OPENWD_RESEARCH_DATA")
+        ),
         independent_depth_grid_validation=False,
         full_physics_validation=False,
         commands=commands,
@@ -310,7 +307,7 @@ def run_model(
                         / temperature
                         / "qualification.json"
                     ).read_text()
-                )["numerically_qualified_for_declared_experimental_physics"]
+                )["numerically_qualified"]
                 is True
             )
         spectrum_values = np.loadtxt(spectrum_path)

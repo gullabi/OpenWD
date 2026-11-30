@@ -182,7 +182,7 @@ the blanketed structure.
 | Script | Purpose |
 | --- | --- |
 | `research/sdb_grid_check.sh`, `sdb_grid_report.py`, `sdb_grid_plot_spectra.py` | 12-point H/He grid at 20–40 kK, log g 5.0–6.2, log He/H -4 to -1 |
-| `research/sdb_metal_grid.sh` | The same grid with typical metal abundances |
+| `research/sdb_metal_grid.sh`, `sdb_metal_grid_plot.py` | The same grid with typical metal abundances; the plot script overlays metal-line windows and prints equivalent widths |
 | `research/sdb_fixed_point_check.py` | One unpreconditioned update on a converged model |
 | `research/sdb_blanketing_check.py` | Effect of metal opacity on the structure (LTE DA against DAZ) |
 | `research/sdb_silicon_ew.py` | Si II/Si III equivalent widths and ratios of metal runs |

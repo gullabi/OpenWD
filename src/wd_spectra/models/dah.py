@@ -83,6 +83,7 @@ class DAHConfig:
     below 0.05 MG and a radiative atmosphere at stronger fields.
     ``return_stokes=True`` requires full transfer and uncompressed dipoles;
     it returns optical-convention IQUV in a common observer sky basis.
+    Opt-in cyclotron synthesis requires uncompressed dipoles even for Stokes I.
     """
 
     effective_temperature: float = 16_700.0
@@ -115,9 +116,12 @@ class DAHConfig:
     motional_scale: float = 1.0
     # The n=3, 4 H2db components of the Paschen and Brackett lines (opt-in).
     include_paschen_brackett_lines: bool = False
+    # Magneto-ionic free electrons with the cyclotron resonance, in the synthesis only (opt-in;
+    # restored from 4e73b43 without its mean-field structure).
+    include_cyclotron_absorption: bool = False
 
 
-def _validate_stokes_config(config: DAHConfig, *, custom_surface_cells: bool = False) -> None:
+def _validate_transfer_config(config: DAHConfig, *, custom_surface_cells: bool = False) -> None:
     if not np.isfinite(config.sky_position_angle_deg):
         raise ValueError("sky_position_angle_deg must be finite")
     if config.sky_position_angle_deg != 0.0 and not config.return_stokes:
@@ -130,6 +134,16 @@ def _validate_stokes_config(config: DAHConfig, *, custom_surface_cells: bool = F
         if (not custom_surface_cells and config.field_geometry == "dipole"
                 and config.disk_field_bins is not None):
             raise ValueError("return_stokes requires disk_field_bins=None for a dipole")
+    if (
+        config.include_cyclotron_absorption
+        and not custom_surface_cells
+        and config.field_geometry == "dipole"
+        and (config.disk_field_bins is not None or config.disk_component_drift_angstrom is not None)
+    ):
+        raise ValueError(
+            "include_cyclotron_absorption requires disk_field_bins=None and "
+            "disk_component_drift_angstrom=None for a dipole"
+        )
 
 
 # The 2026 paper comparison (Section ``sec:dah``): zero-field EOS and bound-free
@@ -142,6 +156,7 @@ DAH_PAPER_PRESCRIPTION: Mapping[str, object] = MappingProxyType({
     "include_finite_nuclear_mass": False,
     "include_intrashell_lines": False,
     "include_paschen_brackett_lines": False,
+    "include_cyclotron_absorption": False,
 })
 
 
@@ -178,7 +193,7 @@ def dah_surface_cells(
     estimate is used, matching the selected synthesis data.
     """
 
-    _validate_stokes_config(config)
+    _validate_transfer_config(config)
     drift = config.disk_component_drift_angstrom
     if drift is not None and (not np.isfinite(drift) or drift <= 0.0):
         raise ValueError("disk_component_drift_angstrom must be finite and positive")
@@ -320,7 +335,7 @@ def structure_field_megagauss(cells: SurfaceCells) -> float:
 def _validate(config: DAHConfig, *, custom_surface_cells: bool = False) -> None:
     if not isinstance(config, DAHConfig):
         raise TypeError("compute_dah requires a DAHConfig")
-    _validate_stokes_config(config, custom_surface_cells=custom_surface_cells)
+    _validate_transfer_config(config, custom_surface_cells=custom_surface_cells)
     if not np.isfinite(config.effective_temperature) or not (
         5_000.0 <= config.effective_temperature <= 40_000.0
     ):
@@ -407,7 +422,7 @@ def _structure_request_config(config: DAHConfig, *, custom_surface_cells: bool) 
     options = dict(polarized_transfer="scalar-stokes-i", return_stokes=False, sky_position_angle_deg=0.,
                    include_finite_nuclear_mass=False, include_intrashell_lines=False,
                    balmer_line_broadening="zero_field_stark", motional_scale=1.0,
-                   include_paschen_brackett_lines=False)
+                   include_paschen_brackett_lines=False, include_cyclotron_absorption=False)
     if custom_surface_cells:
         # A supplied map replaces the built-in geometry controls. The actual
         # field distribution/weights/bounds are identified separately below.
@@ -539,6 +554,7 @@ def compute_dah(
         motional_scale=config.motional_scale,
         include_intrashell_lines=config.include_intrashell_lines,
         paschen_brackett_transitions=paschen_brackett,
+        include_cyclotron_absorption=config.include_cyclotron_absorption,
         line_regime="h2db" if strong else "linear-zeeman",
     )
     if not relax_atmosphere and initial_atmosphere is None:

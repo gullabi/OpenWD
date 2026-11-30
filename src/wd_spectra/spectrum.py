@@ -19,13 +19,11 @@ if TYPE_CHECKING:
     from .metals import (
         AtomicDatabase,
         CaIHeProfileTable,
-        CaIIHeProfileTable,
-        MgIIHeProfileTable,
         MgHeRedWingTable,
+        UnifiedIonicHeProfileGrid,
         VernerPhotoionizationDatabase,
     )
     from .molecules import H2H2CollisionInducedAbsorptionTable
-    from .hydrogen_self import BarklemSelfBroadeningTable
     from .quasimolecular import AllardUnifiedLymanTable
 
 
@@ -230,10 +228,7 @@ def _continuum_flux(
         optical_depth, planck, absorption, scattering,
         wavelength=wavelength, n_angle=n_angle,
         column_mass=(column_mass if discretization == "column-mass" else None),
-        discretization=(
-            "optical-depth" if discretization == "feautrier-optical-depth"
-            else discretization
-        ),
+        discretization=discretization,
     )
     if discretization == "formal-pchip":
         from ._monotone_formal import CubicFormal
@@ -257,7 +252,6 @@ def _ca_ii_crd_emission_source(
     probabilities,
     line_extinction,
     n_angle,
-    frequency_dependent_source=True,
 ):
     """Return the thermal-emission source including CRD Ca II H/K lines.
 
@@ -265,6 +259,10 @@ def _ca_ii_crd_emission_source(
     source functions fixed by complete redistribution, the lines are pure
     extinction whose emissivity is ``kappa_L S_L``; folding that into the
     emission term leaves the coherent background scattering unchanged.
+    The line emission is ``kappa_L S_L B_nu(nu)/B_nu(nu_L)``: per unit
+    wavelength this is ``kappa_L (S_L / B_nu(nu_L)) B_lambda(lambda, T)``, so
+    the far wings keep the local Planck shape (Kirchhoff) with the line's
+    non-LTE departure ratio.
     """
 
     if probabilities is None:
@@ -274,101 +272,27 @@ def _ca_ii_crd_emission_source(
     sources = ca_ii_crd_resonance_source_functions(
         atmosphere, wavelength, absorption, scattering, line_extinction,
         probabilities, n_angle=n_angle,
-        frequency_dependent_source=frequency_dependent_source,
     )
     lines = line_extinction(wavelength)
     line_sum = sum(lines.values())
-    if frequency_dependent_source:
-        # Line emission kappa_L S_L B_nu(nu)/B_nu(nu_L): per unit wavelength
-        # this is kappa_L (S_L / B_nu(nu_L)) B_lambda(lambda, T), so the far
-        # wings keep the local Planck shape (Kirchhoff) with the line's
-        # non-LTE departure ratio.
-        from .cool_metal_nlte import _planck_frequency
+    from .cool_metal_nlte import _planck_frequency
 
-        emission = sum(
-            lines[key] * (
-                sources[key] / _planck_frequency(
-                    np.asarray([probabilities[key].wavelength_vacuum_angstrom]),
-                    np.asarray(atmosphere.temperature, dtype=np.float64),
-                )[0]
-            )[np.newaxis, :] * planck
-            for key in lines
-        )
-    else:
-        per_angstrom = LIGHT_SPEED / (wavelength * 1.0e-8) ** 2 * 1.0e-8
-        emission = sum(
-            lines[key] * sources[key][np.newaxis, :] for key in lines
-        ) * per_angstrom[:, np.newaxis]
+    emission = sum(
+        lines[key] * (
+            sources[key] / _planck_frequency(
+                np.asarray([probabilities[key].wavelength_vacuum_angstrom]),
+                np.asarray(atmosphere.temperature, dtype=np.float64),
+            )[0]
+        )[np.newaxis, :] * planck
+        for key in lines
+    )
     return np.ascontiguousarray(
         ((absorption - line_sum) * planck + emission)
         / np.maximum(absorption, np.finfo(np.float64).tiny)
     )
 
 
-def synthesize_gray_spectrum(
-    atmosphere: Atmosphere,
-    wavelength_angstrom: ArrayLike,
-    *,
-    opacity_ratio: ArrayLike | float = 1.0,
-    n_angle: int = 4,
-    backend: Backend = "auto",
-) -> Spectrum:
-    """Synthesize an LTE spectrum with prescribed monochromatic opacity ratios.
-
-    ``opacity_ratio`` is ``kappa_lambda / kappa_R`` and may be a scalar or one
-    value per wavelength.  The default is a genuinely gray spectrum.  This
-    argument is the extension point for the forthcoming hydrogen continuum
-    and line-opacity modules.
-    """
-
-    wavelength = np.ascontiguousarray(wavelength_angstrom, dtype=np.float64)
-    if wavelength.ndim != 1 or wavelength.size < 2:
-        raise ValueError("wavelength_angstrom must be a 1D array with at least two points")
-    if np.any(np.diff(wavelength) <= 0.0):
-        raise ValueError("wavelength_angstrom must increase strictly")
-
-    ratio = np.asarray(opacity_ratio, dtype=np.float64)
-    if ratio.ndim == 0:
-        if not np.isfinite(ratio) or ratio <= 0.0:
-            raise ValueError("opacity_ratio must be finite and positive")
-        optical_depth: FloatArray = np.ascontiguousarray(
-            float(ratio) * atmosphere.rosseland_optical_depth
-        )
-    else:
-        if ratio.shape != wavelength.shape:
-            raise ValueError("array opacity_ratio must have one value per wavelength")
-        if np.any(~np.isfinite(ratio)) or np.any(ratio <= 0.0):
-            raise ValueError("opacity_ratio must contain finite positive values")
-        optical_depth = np.ascontiguousarray(
-            ratio[:, np.newaxis] * atmosphere.rosseland_optical_depth[np.newaxis, :]
-        )
-
-    source = np.ascontiguousarray(
-        planck_lambda_angstrom(
-            wavelength[:, np.newaxis], atmosphere.temperature[np.newaxis, :]
-        )
-    )
-    flux = emergent_flux(
-        optical_depth, source, n_angle=n_angle, backend=backend
-    )
-    return Spectrum(
-        wavelength_angstrom=wavelength,
-        surface_flux_lambda=flux,
-        metadata={
-            "wavelength_medium": "vacuum",
-            "flux_convention": "surface F_lambda",
-            "flux_unit": "erg s^-1 cm^-2 Angstrom^-1",
-            "transfer": "pure-absorption, piecewise-linear source",
-            "n_angle": int(n_angle),
-            "backend": (
-                "c" if backend == "c" else
-                "python" if backend == "python" else "auto"
-            ),
-        },
-    )
-
-
-def synthesize_balmer_spectrum(
+def _synthesize_hydrogen_spectrum(
     atmosphere: Atmosphere,
     wavelength_angstrom: ArrayLike,
     *,
@@ -378,10 +302,8 @@ def synthesize_balmer_spectrum(
     include_molecular_absorption: bool = True,
     h2_h2_cia_table: H2H2CollisionInducedAbsorptionTable | None = None,
     include_balmer_self_broadening: bool = True,
-    balmer_self_broadening_impact_validity_fraction: float = 1.0,
     balmer_self_broadening_prescription: str = "barklem",
     balmer_self_broadening_truncation_closure: str = "renormalize",
-    barklem_self_table: BarklemSelfBroadeningTable | None = None,
     include_lyman: bool = False,
     include_paschen: bool = False,
     include_brackett: bool = False,
@@ -395,18 +317,14 @@ def synthesize_balmer_spectrum(
         TOPbasePhotoionizationDatabase | None
     ) = None,
     mg_he_red_wing_table: MgHeRedWingTable | None = None,
-    mg_ii_he_profile_table: MgIIHeProfileTable | None = None,
-    na_i_he_profile_table: "UnifiedIonicHeProfileGrid | None" = None,
+    mg_ii_he_profile_table: UnifiedIonicHeProfileGrid | None = None,
+    na_i_he_profile_table: UnifiedIonicHeProfileGrid | None = None,
     ca_i_he_profile_table: CaIHeProfileTable | None = None,
-    ca_ii_he_profile_table: CaIIHeProfileTable | None = None,
-    ca_ii_helium_impact_scale: float = 1.0,
-    ca_ii_resonance_scattering_fraction: float = 0.0,
+    ca_ii_he_profile_table: UnifiedIonicHeProfileGrid | None = None,
     ca_ii_resonance_collision_strengths: str | None = None,
-    ca_ii_crd_frequency_dependent_source: bool = True,
     include_dense_helium_metal_ionization: bool = True,
     minimum_metal_oscillator_strength: float = 1.0e-4,
     maximum_metal_lines: int | None = 20_000,
-    excluded_metal_line_elements: Iterable[str] = (),
     emergent_ray_mu: float | None = None,
     n_angle: int = 4,
     backend: Backend = "auto",
@@ -417,6 +335,9 @@ def synthesize_balmer_spectrum(
 ) -> Spectrum:
     """Synthesize hydrogen lines on a supplied pure-H atmosphere structure.
 
+    This is the implementation behind :func:`synthesize_hydrogen_spectrum`.
+    By default only the Balmer series is included; ``include_lyman``,
+    ``include_paschen`` and ``include_brackett`` add the other series.
     By default the continuum includes LTE H I bound-free/free-free, H-minus,
     and electron scattering. The line optical depths use the same
     Hummer--Mihalas LTE level populations as the atmosphere EOS and the
@@ -454,19 +375,6 @@ def synthesize_balmer_spectrum(
         or metal_topbase_photoionization_database is not None
     ) and metal_database is None:
         raise ValueError("metal photoionization requires metal_database and abundances")
-    if (
-        not np.isfinite(ca_ii_resonance_scattering_fraction)
-        or not 0.0 <= ca_ii_resonance_scattering_fraction <= 1.0
-    ):
-        raise ValueError("Ca II resonance scattering fraction must be in [0, 1]")
-    if (
-        ca_ii_resonance_collision_strengths is not None
-        and ca_ii_resonance_scattering_fraction > 0.0
-    ):
-        raise ValueError(
-            "choose either CHIANTI Ca II source functions or a diagnostic "
-            "constant scattering fraction"
-        )
     if metal_database is not None and metal_abundances is not None:
         from .metals import atmosphere_with_metal_electrons, metal_lte_state
 
@@ -521,16 +429,12 @@ def synthesize_balmer_spectrum(
             atmosphere,
             wavelength,
             include_self_broadening=include_balmer_self_broadening,
-            self_broadening_impact_validity_fraction=(
-                balmer_self_broadening_impact_validity_fraction
-            ),
             self_broadening_prescription=(
                 balmer_self_broadening_prescription
             ),
             self_broadening_truncation_closure=(
                 balmer_self_broadening_truncation_closure
             ),
-            barklem_self_table=barklem_self_table,
         )
     else:
         line_opacity = np.asarray(precomputed_balmer_opacity, dtype=np.float64)
@@ -598,13 +502,8 @@ def synthesize_balmer_spectrum(
         # Dissolved-level absorption is continuum opacity, as in TLUSTY.
         true_continuum = continuum_absorption + pseudocontinuum
     absorption = line_opacity + continuum_absorption
-    metal_line_scattering = np.zeros_like(absorption)
     ca_ii_probabilities = None
     topbase_population_record = "disabled"
-    excluded_metal_line_elements = tuple(excluded_metal_line_elements)
-    calcium_lines_enabled = not any(
-        str(element).strip().casefold() == "ca" for element in excluded_metal_line_elements
-    )
     if metal_database is not None and metal_state is not None:
         from .metals import (
             metal_bound_free_mass_absorption_coefficient,
@@ -658,14 +557,12 @@ def synthesize_balmer_spectrum(
             na_i_he_profile_table=na_i_he_profile_table,
             ca_i_he_profile_table=ca_i_he_profile_table,
             ca_ii_he_profile_table=ca_ii_he_profile_table,
-            ca_ii_helium_impact_scale=ca_ii_helium_impact_scale,
             minimum_oscillator_strength=minimum_metal_oscillator_strength,
             maximum_lines=maximum_metal_lines,
-            excluded_elements=excluded_metal_line_elements,
             supplement_background_absorption=continuum_absorption,
         )
         absorption += metal_lines
-        if ca_ii_resonance_collision_strengths is not None and calcium_lines_enabled:
+        if ca_ii_resonance_collision_strengths is not None:
             from .cool_metal_nlte import (
                 ca_ii_resonance_scattering_probabilities,
             )
@@ -685,7 +582,6 @@ def synthesize_balmer_spectrum(
                         metal_database,
                         metal_state,
                         ca_ii_he_profile_table=ca_ii_he_profile_table,
-                        ca_ii_helium_impact_scale=ca_ii_helium_impact_scale,
                         minimum_oscillator_strength=(
                             minimum_metal_oscillator_strength
                         ),
@@ -694,37 +590,8 @@ def synthesize_balmer_spectrum(
                     )
                     for lower_index, upper_index in ca_ii_probabilities
                 }
-        elif ca_ii_resonance_scattering_fraction > 0.0 and calcium_lines_enabled:
-            ca_ii = metal_database.ions.get(("Ca", 1))
-            if ca_ii is not None:
-                resonance_keys = tuple(
-                    ("Ca", 1, transition.lower_index, transition.upper_index)
-                    for transition in ca_ii.transitions
-                    if 3920.0
-                    < transition.wavelength_vacuum_angstrom
-                    < 3990.0
-                )
-                if resonance_keys:
-                    ca_ii_extinction = metal_line_mass_absorption_coefficient(
-                        atmosphere,
-                        wavelength,
-                        metal_database,
-                        metal_state,
-                        ca_ii_he_profile_table=ca_ii_he_profile_table,
-                        ca_ii_helium_impact_scale=ca_ii_helium_impact_scale,
-                        minimum_oscillator_strength=(
-                            minimum_metal_oscillator_strength
-                        ),
-                        maximum_lines=None,
-                        transition_keys=resonance_keys,
-                    )
-                    metal_line_scattering = (
-                        ca_ii_resonance_scattering_fraction
-                        * ca_ii_extinction
-                    )
-                    absorption -= metal_line_scattering
     continuum_scattering = scattering
-    scattering = scattering + metal_line_scattering
+    scattering = np.broadcast_to(scattering, absorption.shape).copy()
     h2_kappa = h2_weighted = None
     if h2_line_data is not None:
         # Fluorescent H2 Lyman/Werner lines (see h2_lines): J/B at the branch
@@ -741,20 +608,16 @@ def synthesize_balmer_spectrum(
             and state.molecular_hydrogen_density is not None
             and wavelength.min() < H2_RADIATION_GRID_ANGSTROM[-1]
         ):
-            mean_intensity, grid_planck = synthesize_balmer_spectrum(
+            mean_intensity, grid_planck = _synthesize_hydrogen_spectrum(
                 atmosphere, H2_RADIATION_GRID_ANGSTROM,
                 continuum_opacity=continuum_opacity,
                 include_molecular_absorption=include_molecular_absorption,
                 h2_h2_cia_table=h2_h2_cia_table,
                 include_balmer_self_broadening=include_balmer_self_broadening,
-                balmer_self_broadening_impact_validity_fraction=(
-                    balmer_self_broadening_impact_validity_fraction
-                ),
                 balmer_self_broadening_prescription=balmer_self_broadening_prescription,
                 balmer_self_broadening_truncation_closure=(
                     balmer_self_broadening_truncation_closure
                 ),
-                barklem_self_table=barklem_self_table,
                 include_lyman=include_lyman,
                 include_series_pseudocontinuum=include_series_pseudocontinuum,
                 include_neutral_lyman_alpha_wing=include_neutral_lyman_alpha_wing,
@@ -786,7 +649,6 @@ def synthesize_balmer_spectrum(
         ca_ii_probabilities,
         ca_ii_line_extinction if ca_ii_probabilities is not None else None,
         n_angle,
-        frequency_dependent_source=ca_ii_crd_frequency_dependent_source,
     )
     if h2_kappa is not None:
         # The H2 lines are pure extinction with source S = (S/B) B, folded into
@@ -831,10 +693,9 @@ def synthesize_balmer_spectrum(
     else:
         from .radiative_transfer import emergent_specific_intensity
 
-        # pi times the projected-disk mean intensity has the same surface-flux
-        # convention as the angle-integrated formal solution.  Returning this
-        # normalization lets magnetic disk integration average local spectra
-        # with projected-area weights without changing the public Spectrum API.
+        # pi times the line-of-sight intensity has the same surface-flux
+        # convention as the angle-integrated formal solution, so local spectra
+        # can be averaged over a disk with projected-area weights.
         flux = PI * emergent_specific_intensity(
             optical_depth, source, emergent_ray_mu
         )
@@ -875,11 +736,7 @@ def synthesize_balmer_spectrum(
                 + "; all H, metal and H2 lines removed"
             ),
             "flux_unit": "erg s^-1 cm^-2 Angstrom^-1",
-            "transfer": (
-                "LTE absorption plus coherent-isotropic continuum/line scattering"
-                if np.any(metal_line_scattering > 0.0)
-                else "LTE absorption plus coherent-isotropic electron scattering"
-            ),
+            "transfer": "LTE absorption plus coherent-isotropic electron scattering",
             "continuum": continuum_description,
             "lines": ", ".join(line_series),
             "h2_lyman_werner_lines": (
@@ -909,28 +766,13 @@ def synthesize_balmer_spectrum(
                     "velocity-scaled smooth impact-validity taper; "
                     "Ali-Griem resonance fallback Hdelta-H22"
                     if balmer_self_broadening_prescription == "barklem"
-                    else (
-                        "Barklem-Piskunov-O'Mara 2000 full Halpha-Hgamma "
-                        "profile grid; p-d fallback outside table; "
-                        "Ali-Griem fallback Hdelta-H22"
-                        if balmer_self_broadening_prescription == "barklem-grid"
-                        else (
-                        "Allard et al. 2008 thermally averaged Halpha impact "
-                        "width; Barklem Hbeta-Hgamma; velocity-scaled smooth "
-                        "impact-validity taper; Ali-Griem fallback Hdelta-H22"
-                        if balmer_self_broadening_prescription == "allard-2008"
-                        else "Ali-Griem resonance Halpha-H22"
-                        )
-                    )
+                    else "Ali-Griem resonance Halpha-H22"
                 )
                 if include_balmer_self_broadening
                 else "disabled"
             ),
             "balmer_self_broadening_prescription": (
                 balmer_self_broadening_prescription
-            ),
-            "balmer_self_broadening_impact_validity_fraction": (
-                balmer_self_broadening_impact_validity_fraction
             ),
             "balmer_self_broadening_truncation_closure": (
                 balmer_self_broadening_truncation_closure
@@ -1005,9 +847,6 @@ def synthesize_balmer_spectrum(
                 else "disabled"
             ),
             "metal_photoionization_population_model": topbase_population_record,
-            "ca_ii_resonance_scattering_fraction": (
-                ca_ii_resonance_scattering_fraction
-            ),
             "ca_ii_resonance_collision_strengths": (
                 ca_ii_resonance_collision_strengths or "disabled"
             ),
@@ -1023,14 +862,11 @@ def synthesize_hydrogen_spectrum(
     wavelength_angstrom: ArrayLike,
     *,
     continuum_opacity: ArrayLike | float | None = None,
-    precomputed_lyman_opacity: ArrayLike | None = None,
     include_molecular_absorption: bool = True,
     h2_h2_cia_table: H2H2CollisionInducedAbsorptionTable | None = None,
     include_balmer_self_broadening: bool = True,
-    balmer_self_broadening_impact_validity_fraction: float = 1.0,
     balmer_self_broadening_prescription: str = "barklem",
     balmer_self_broadening_truncation_closure: str = "renormalize",
-    barklem_self_table: BarklemSelfBroadeningTable | None = None,
     include_paschen: bool = True,
     include_brackett: bool = True,
     include_series_pseudocontinuum: bool = False,
@@ -1043,18 +879,14 @@ def synthesize_hydrogen_spectrum(
         TOPbasePhotoionizationDatabase | None
     ) = None,
     mg_he_red_wing_table: MgHeRedWingTable | None = None,
-    mg_ii_he_profile_table: MgIIHeProfileTable | None = None,
-    na_i_he_profile_table: "UnifiedIonicHeProfileGrid | None" = None,
+    mg_ii_he_profile_table: UnifiedIonicHeProfileGrid | None = None,
+    na_i_he_profile_table: UnifiedIonicHeProfileGrid | None = None,
     ca_i_he_profile_table: CaIHeProfileTable | None = None,
-    ca_ii_he_profile_table: CaIIHeProfileTable | None = None,
-    ca_ii_helium_impact_scale: float = 1.0,
-    ca_ii_resonance_scattering_fraction: float = 0.0,
+    ca_ii_he_profile_table: UnifiedIonicHeProfileGrid | None = None,
     ca_ii_resonance_collision_strengths: str | None = None,
-    ca_ii_crd_frequency_dependent_source: bool = True,
     include_dense_helium_metal_ionization: bool = True,
     minimum_metal_oscillator_strength: float = 1.0e-4,
     maximum_metal_lines: int | None = 20_000,
-    excluded_metal_line_elements: Iterable[str] = (),
     n_angle: int = 4,
     backend: Backend = "auto",
     transfer_discretization: Literal["formal-linear", "formal-pchip"] = "formal-linear",
@@ -1067,24 +899,19 @@ def synthesize_hydrogen_spectrum(
     and Werner lines with fluorescent source functions.
     """
 
-    return synthesize_balmer_spectrum(
+    return _synthesize_hydrogen_spectrum(
         atmosphere,
         wavelength_angstrom,
         continuum_opacity=continuum_opacity,
-        precomputed_lyman_opacity=precomputed_lyman_opacity,
         include_molecular_absorption=include_molecular_absorption,
         h2_h2_cia_table=h2_h2_cia_table,
         include_balmer_self_broadening=include_balmer_self_broadening,
-        balmer_self_broadening_impact_validity_fraction=(
-            balmer_self_broadening_impact_validity_fraction
-        ),
         balmer_self_broadening_prescription=(
             balmer_self_broadening_prescription
         ),
         balmer_self_broadening_truncation_closure=(
             balmer_self_broadening_truncation_closure
         ),
-        barklem_self_table=barklem_self_table,
         include_lyman=True,
         include_paschen=include_paschen,
         include_brackett=include_brackett,
@@ -1102,18 +929,12 @@ def synthesize_hydrogen_spectrum(
         na_i_he_profile_table=na_i_he_profile_table,
         ca_i_he_profile_table=ca_i_he_profile_table,
         ca_ii_he_profile_table=ca_ii_he_profile_table,
-        ca_ii_helium_impact_scale=ca_ii_helium_impact_scale,
-        ca_ii_resonance_scattering_fraction=(
-            ca_ii_resonance_scattering_fraction
-        ),
         ca_ii_resonance_collision_strengths=(
             ca_ii_resonance_collision_strengths
         ),
-        ca_ii_crd_frequency_dependent_source=ca_ii_crd_frequency_dependent_source,
         include_dense_helium_metal_ionization=include_dense_helium_metal_ionization,
         minimum_metal_oscillator_strength=minimum_metal_oscillator_strength,
         maximum_metal_lines=maximum_metal_lines,
-        excluded_metal_line_elements=excluded_metal_line_elements,
         n_angle=n_angle,
         backend=backend,
         transfer_discretization=transfer_discretization,
@@ -1146,10 +967,6 @@ def synthesize_helium_spectrum(
     metal_abundances: Mapping[str, float] | None = None,
     log_hydrogen_abundance: float | None = None,
     molecular_h_he: object | None = None,
-    include_trace_hydrogen_lines: bool = True,
-    include_hydrogen_self_broadening: bool = True,
-    include_hydrogen_neutral_helium_broadening: bool = True,
-    hydrogen_self_broadening_impact_validity_fraction: float = 1.0,
     hydrogen_self_broadening_prescription: str = "barklem",
     hydrogen_self_broadening_truncation_closure: str = "renormalize",
     include_hydrogen_series_pseudocontinuum: bool = False,
@@ -1160,17 +977,12 @@ def synthesize_helium_spectrum(
         TOPbasePhotoionizationDatabase | None
     ) = None,
     mg_he_red_wing_table: MgHeRedWingTable | None = None,
-    mg_ii_he_profile_table: MgIIHeProfileTable | None = None,
-    na_i_he_profile_table: "UnifiedIonicHeProfileGrid | None" = None,
+    mg_ii_he_profile_table: UnifiedIonicHeProfileGrid | None = None,
+    na_i_he_profile_table: UnifiedIonicHeProfileGrid | None = None,
     ca_i_he_profile_table: CaIHeProfileTable | None = None,
-    ca_ii_he_profile_table: CaIIHeProfileTable | None = None,
-    ca_ii_helium_impact_scale: float = 1.0,
-    ca_ii_resonance_scattering_fraction: float = 0.0,
+    ca_ii_he_profile_table: UnifiedIonicHeProfileGrid | None = None,
     ca_ii_resonance_collision_strengths: str | None = None,
-    c2_cross_section_table: object | None = None,
     include_dense_helium_metal_ionization: bool = True,
-    include_helium_hydride_ion: bool = True,
-    ca_ii_crd_frequency_dependent_source: bool = True,
     metal_occupation_probability_partitions: bool = False,
     minimum_metal_oscillator_strength: float = 1.0e-4,
     maximum_metal_lines: int | None = 20_000,
@@ -1178,7 +990,7 @@ def synthesize_helium_spectrum(
     metal_classical_electron_stark: bool = False,
     n_angle: int = 4,
     backend: Backend = "auto",
-    transfer_discretization: Literal["formal-linear", "formal-pchip", "optical-depth", "feautrier-optical-depth", "column-mass"] = "formal-linear",
+    transfer_discretization: Literal["formal-linear", "formal-pchip", "column-mass"] = "formal-linear",
     transfer_depth_refinement: int = 1,
     helium_minus_correction_table=None,
     helium_minus_prescription: str | None = None,
@@ -1199,12 +1011,8 @@ def synthesize_helium_spectrum(
     see :mod:`wd_spectra.helium_impact`).
     """
 
-    if transfer_discretization not in ("formal-linear", "formal-pchip", "optical-depth", "feautrier-optical-depth", "column-mass"):
+    if transfer_discretization not in ("formal-linear", "formal-pchip", "column-mass"):
         raise ValueError("unsupported spectrum transfer_discretization")
-    # Preserve the original explicit keyword's piecewise-linear equations.
-    # A new Feautrier formal calculation must be requested by its own name.
-    if transfer_discretization == "optical-depth":
-        transfer_discretization = "formal-linear"
     h_state = atmosphere.hydrogen_lte_state
     molecular_state = (h_state is not None and h_state.chemical_model == "molecular-h-he-hm")
     if molecular_state != (molecular_h_he is not None):
@@ -1244,19 +1052,6 @@ def synthesize_helium_spectrum(
         raise ValueError("metal photoionization requires metal_database and abundances")
     if log_hydrogen_abundance is not None and metal_database is None:
         raise ValueError("trace hydrogen currently requires a metal LTE database")
-    if (
-        not np.isfinite(ca_ii_resonance_scattering_fraction)
-        or not 0.0 <= ca_ii_resonance_scattering_fraction <= 1.0
-    ):
-        raise ValueError("Ca II resonance scattering fraction must be in [0, 1]")
-    if (
-        ca_ii_resonance_collision_strengths is not None
-        and ca_ii_resonance_scattering_fraction > 0.0
-    ):
-        raise ValueError(
-            "choose either CHIANTI Ca II source functions or a diagnostic "
-            "constant scattering fraction"
-        )
     if metal_database is not None and metal_abundances is not None:
         from .metals import atmosphere_with_metal_electrons, metal_lte_state
 
@@ -1265,7 +1060,6 @@ def synthesize_helium_spectrum(
             metal_database,
             metal_abundances,
             include_dense_helium_ionization=include_dense_helium_metal_ionization,
-            include_helium_hydride_ion=include_helium_hydride_ion,
             log_hydrogen_abundance=log_hydrogen_abundance,
             occupation_probability_partitions=metal_occupation_probability_partitions,
         )
@@ -1314,7 +1108,6 @@ def synthesize_helium_spectrum(
                 stark_table=helium_ii_stark_table,
                 include_occupation_probability=include_occupation_probability,
             )
-    metal_line_scattering = np.zeros_like(absorption)
     ca_ii_probabilities = None
     topbase_population_record = "disabled"
     excluded_metal_line_elements = tuple(excluded_metal_line_elements)
@@ -1374,7 +1167,6 @@ def synthesize_helium_spectrum(
             na_i_he_profile_table=na_i_he_profile_table,
             ca_i_he_profile_table=ca_i_he_profile_table,
             ca_ii_he_profile_table=ca_ii_he_profile_table,
-            ca_ii_helium_impact_scale=ca_ii_helium_impact_scale,
             minimum_oscillator_strength=minimum_metal_oscillator_strength,
             maximum_lines=maximum_metal_lines,
             excluded_elements=excluded_metal_line_elements,
@@ -1402,7 +1194,6 @@ def synthesize_helium_spectrum(
                         metal_database,
                         metal_state,
                         ca_ii_he_profile_table=profile_table,
-                        ca_ii_helium_impact_scale=ca_ii_helium_impact_scale,
                         minimum_oscillator_strength=(
                             minimum_metal_oscillator_strength
                         ),
@@ -1425,43 +1216,6 @@ def synthesize_helium_spectrum(
                 total = sum(ordinary.values())
                 share = np.divide(1.0, total, out=np.zeros_like(total), where=total > 0)
                 return {key: joint * value * share for key, value in ordinary.items()}
-        elif ca_ii_resonance_scattering_fraction > 0.0 and calcium_lines_enabled:
-            ca_ii = metal_database.ions.get(("Ca", 1))
-            if ca_ii is not None:
-                resonance_keys = tuple(
-                    ("Ca", 1, transition.lower_index, transition.upper_index)
-                    for transition in ca_ii.transitions
-                    if 3920.0 < transition.wavelength_vacuum_angstrom < 3990.0
-                )
-                if resonance_keys:
-                    ca_ii_extinction = metal_line_mass_absorption_coefficient(
-                        atmosphere,
-                        wavelength,
-                        metal_database,
-                        metal_state,
-                        ca_ii_he_profile_table=ca_ii_he_profile_table,
-                        ca_ii_helium_impact_scale=ca_ii_helium_impact_scale,
-                        minimum_oscillator_strength=(
-                            minimum_metal_oscillator_strength
-                        ),
-                        maximum_lines=None,
-                        transition_keys=resonance_keys,
-                        include_classical_electron_stark=(
-                            metal_classical_electron_stark
-                        ),
-                    )
-                    metal_line_scattering = (
-                        ca_ii_resonance_scattering_fraction * ca_ii_extinction
-                    )
-                    absorption -= metal_line_scattering
-        if c2_cross_section_table is not None:
-            from .carbon_molecular import c2_band_mass_absorption_coefficient
-
-            absorption += c2_band_mass_absorption_coefficient(
-                atmosphere, wavelength, metal_state, c2_cross_section_table
-            )
-    elif c2_cross_section_table is not None:
-        raise ValueError("C2 opacity requires a carbon-bearing metal LTE state")
     if atmosphere.hydrogen_lte_state is not None:
         hydrogen_opacity = (hydrogen_continuum_mass_absorption_coefficient
             if molecular_h_he is None else molecular_h_he.hydrogen_opacity)
@@ -1483,40 +1237,32 @@ def synthesize_helium_spectrum(
             absorption += molecular_h_he.neutral_lyman_wing_opacity(
                 atmosphere, wavelength, unified_allard_table=unified_allard_table
             )
-        if include_trace_hydrogen_lines:
-            absorption += balmer_mass_absorption_coefficient(
-                atmosphere,
-                wavelength,
-                include_self_broadening=include_hydrogen_self_broadening,
-                include_neutral_helium_broadening=(
-                    include_hydrogen_neutral_helium_broadening
-                ),
-                self_broadening_impact_validity_fraction=(
-                    hydrogen_self_broadening_impact_validity_fraction
-                ),
-                self_broadening_prescription=(
-                    hydrogen_self_broadening_prescription
-                ),
-                self_broadening_truncation_closure=(
-                    hydrogen_self_broadening_truncation_closure
-                ),
-            )
-            absorption += lyman_mass_absorption_coefficient(
-                atmosphere,
-                wavelength,
-                unified_allard_table=unified_allard_table,
-                allard_stark_weight=allard_stark_weight,
-            )
-            absorption += paschen_mass_absorption_coefficient(atmosphere, wavelength)
-            absorption += brackett_mass_absorption_coefficient(atmosphere, wavelength)
-            if include_hydrogen_series_pseudocontinuum:
-                hydrogen_pseudocontinuum = (
-                    hydrogen_dissolved_level_pseudocontinuum_mass_absorption_coefficient(
-                        atmosphere, wavelength
-                    )
+        absorption += balmer_mass_absorption_coefficient(
+            atmosphere,
+            wavelength,
+            self_broadening_prescription=(
+                hydrogen_self_broadening_prescription
+            ),
+            self_broadening_truncation_closure=(
+                hydrogen_self_broadening_truncation_closure
+            ),
+        )
+        absorption += lyman_mass_absorption_coefficient(
+            atmosphere,
+            wavelength,
+            unified_allard_table=unified_allard_table,
+            allard_stark_weight=allard_stark_weight,
+        )
+        absorption += paschen_mass_absorption_coefficient(atmosphere, wavelength)
+        absorption += brackett_mass_absorption_coefficient(atmosphere, wavelength)
+        if include_hydrogen_series_pseudocontinuum:
+            hydrogen_pseudocontinuum = (
+                hydrogen_dissolved_level_pseudocontinuum_mass_absorption_coefficient(
+                    atmosphere, wavelength
                 )
-                absorption += hydrogen_pseudocontinuum
-                true_continuum += hydrogen_pseudocontinuum
+            )
+            absorption += hydrogen_pseudocontinuum
+            true_continuum += hydrogen_pseudocontinuum
     continuum_scattering = (
         electron_scattering_mass_coefficient(atmosphere)[np.newaxis, :]
         + helium_rayleigh_scattering_mass_coefficient(atmosphere, wavelength)
@@ -1525,7 +1271,7 @@ def synthesize_helium_spectrum(
         continuum_scattering = continuum_scattering + (
             hydrogen_rayleigh_scattering_mass_coefficient(atmosphere, wavelength)
         )
-    scattering = continuum_scattering + metal_line_scattering
+    scattering = np.broadcast_to(continuum_scattering, absorption.shape).copy()
     total = absorption + scattering
     optical_depth = optical_depth_from_mass_opacity(atmosphere.column_mass, total)
     planck = np.ascontiguousarray(
@@ -1538,7 +1284,6 @@ def synthesize_helium_spectrum(
         ca_ii_probabilities,
         ca_ii_line_extinction if ca_ii_probabilities is not None else None,
         n_angle,
-        frequency_dependent_source=ca_ii_crd_frequency_dependent_source,
     )
     if int(transfer_depth_refinement) != transfer_depth_refinement or transfer_depth_refinement < 1:
         raise ValueError("transfer_depth_refinement must be a positive integer")
@@ -1558,7 +1303,7 @@ def synthesize_helium_spectrum(
         optical_depth, emission_source, absorption, scattering,
         wavelength=wavelength, n_angle=n_angle,
         column_mass=(transfer_column_mass if transfer_discretization == "column-mass" else None),
-        discretization=("optical-depth" if transfer_discretization == "feautrier-optical-depth" else transfer_discretization),
+        discretization=transfer_discretization,
     )
     transfer_metadata["transfer_discretization"] = transfer_discretization
     transfer_metadata["transfer_depth_refinement"] = int(transfer_depth_refinement)
@@ -1590,7 +1335,7 @@ def synthesize_helium_spectrum(
                    or metal_topbase_photoionization_database is not None
                    else "")
                 + "; dissolved-level pseudo-continuum; coherent electron/Rayleigh "
-                "scattering; all He, H and metal lines, C2 bands and the "
+                "scattering; all He, H and metal lines and the "
                 "Lyman-alpha far wing removed"
             ),
             "wavelength_medium": "vacuum",
@@ -1661,15 +1406,8 @@ def synthesize_helium_spectrum(
                 ca_ii_he_profile_table.source
                 if ca_ii_he_profile_table is not None else "disabled"
             ),
-            "ca_ii_resonance_scattering_fraction": (
-                ca_ii_resonance_scattering_fraction
-            ),
             "ca_ii_resonance_collision_strengths": (
                 ca_ii_resonance_collision_strengths or "disabled"
-            ),
-            "c2_electronic_bands": (
-                c2_cross_section_table.source
-                if c2_cross_section_table is not None else "disabled"
             ),
             "metal_electron_feedback": (
                 "charge-neutral LTE on fixed structure"
@@ -1731,19 +1469,12 @@ def synthesize_helium_spectrum(
             "line_occupation_probability": bool(include_occupation_probability),
             "hydrogen_series_pseudocontinuum": bool(
                 atmosphere.hydrogen_lte_state is not None
-                and include_trace_hydrogen_lines
                 and include_hydrogen_series_pseudocontinuum
             ),
-            "hydrogen_neutral_helium_broadening": bool(
+            "hydrogen_neutral_helium_broadening": (
                 atmosphere.hydrogen_lte_state is not None
-                and include_trace_hydrogen_lines
-                and include_hydrogen_neutral_helium_broadening
             ),
-            "hydrogen_self_broadening": bool(
-                atmosphere.hydrogen_lte_state is not None
-                and include_trace_hydrogen_lines
-                and include_hydrogen_self_broadening
-            ),
+            "hydrogen_self_broadening": atmosphere.hydrogen_lte_state is not None,
             "hydrogen_self_broadening_prescription": (
                 hydrogen_self_broadening_prescription
             ),
@@ -1752,7 +1483,6 @@ def synthesize_helium_spectrum(
             ),
             "hydrogen_allard_lyman_profiles": bool(
                 atmosphere.hydrogen_lte_state is not None
-                and include_trace_hydrogen_lines
                 and unified_allard_table is not None
             ),
             "hydrogen_allard_stark_weight": float(allard_stark_weight),

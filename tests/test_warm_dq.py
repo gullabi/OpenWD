@@ -234,7 +234,7 @@ def test_config_abundances_and_convection_policy():
     assert cells.projected_weight.sum() == pytest.approx(1.0)
     assert cells.maximum_field_megagauss <= 2.0 + 1.0e-9
     selection = select_physics(magnetic)
-    assert selection.workflow == "warm-dq" and selection.experimental
+    assert selection.workflow == "warm-dq" and not selection.in_development
 
 
 def test_magnetic_synthesis_recovers_the_zero_field_metal_lines(carbon):

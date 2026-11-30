@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-import re
 from types import MappingProxyType
 from typing import Mapping
 
@@ -13,7 +12,6 @@ import numpy as np
 from .light_metal_nlte import (
     TlustyPhotoionizationThresholdData,
     read_chianti_term_collision_strengths,
-    read_norad_oxygen_vi_photoionization_data,
     read_sirocco_topbase_photoionization_data,
     read_tmad_structure_model_atom,
     rydberg_angular_momentum_mixing_collision_data,
@@ -38,7 +36,7 @@ def _threshold_cross_sections_for(
     """Return ``source`` threshold cross sections in ``target``'s g-bar convention.
 
     TLUSTY continuum records store the Seaton product g-bar * sigma_0, while
-    TOPbase and NORAD tables store sigma_0 and the rate applies g-bar.  An
+    TOPbase tables store sigma_0 and the rate applies g-bar.  An
     appended entry must follow the convention of the table it joins, which
     carries a single flag; otherwise g-bar is applied twice (or never).  For
     the TLUSTY O VI 4f/5f/5g terms the radiative cross section comes from
@@ -98,78 +96,6 @@ def _resolved_oxygen_vi_bound_free_hybrid(
     )
 
 
-def _supplement_oxygen_vi_bound_free(
-    primary: TlustyPhotoionizationThresholdData,
-    supplement: TlustyPhotoionizationThresholdData,
-    population_ion,
-    *,
-    minimum_principal_quantum_number: int,
-    minimum_angular_momentum: int,
-) -> TlustyPhotoionizationThresholdData:
-    """Append source-resolved high-l terms absent from the primary table."""
-
-    angular_momentum_by_letter = {
-        letter: value for value, letter in enumerate("SPDFGHIKLMNOQ")
-    }
-    selected = []
-    primary_labels = {label.strip().upper() for label in primary.level_label}
-    level_by_label = {
-        level.label.strip().upper(): level for level in population_ion.levels
-    }
-    for index, label in enumerate(supplement.level_label):
-        normalized = label.strip().upper()
-        level = level_by_label.get(normalized)
-        if level is None or normalized in primary_labels:
-            continue
-        match = re.search(r"(\d{2})([SPDFGHIKLMNOQ])", normalized)
-        if match is None:
-            continue
-        n = int(match.group(1))
-        angular_momentum = angular_momentum_by_letter[match.group(2)]
-        if n >= minimum_principal_quantum_number and (
-            angular_momentum >= minimum_angular_momentum
-        ):
-            selected.append(index)
-    if not selected:
-        return primary
-    indices = np.asarray(selected, dtype=np.int64)
-    return replace(
-        primary,
-        threshold_frequency_hz=np.ascontiguousarray(np.concatenate((
-            primary.threshold_frequency_hz,
-            supplement.threshold_frequency_hz[indices],
-        ))),
-        statistical_weight=np.ascontiguousarray(np.concatenate((
-            primary.statistical_weight,
-            supplement.statistical_weight[indices],
-        ))),
-        level_label=primary.level_label + tuple(
-            supplement.level_label[index] for index in indices
-        ),
-        threshold_cross_section_cm2=np.ascontiguousarray(np.concatenate((
-            primary.threshold_cross_section_cm2,
-            _threshold_cross_sections_for(primary, supplement, indices),
-        ))),
-        log_frequency_ratio=primary.log_frequency_ratio + tuple(
-            supplement.log_frequency_ratio[index] for index in indices
-        ),
-        log_cross_section_megabar=primary.log_cross_section_megabar + tuple(
-            supplement.log_cross_section_megabar[index] for index in indices
-        ),
-        photoionization_formula=primary.photoionization_formula + tuple(
-            supplement.photoionization_formula[index] for index in indices
-        ),
-        photoionization_parameters=primary.photoionization_parameters + tuple(
-            supplement.photoionization_parameters[index] for index in indices
-        ),
-        source=(
-            primary.source
-            + "; high-l level-specific complements from "
-            + supplement.source
-        ),
-    )
-
-
 def pg1159_model_with_extended_oxygen_vi(
     model: PG1159NLTEModel,
     oxygen_tmad_atom: str | Path,
@@ -177,8 +103,6 @@ def pg1159_model_with_extended_oxygen_vi(
     sirocco_level_data: str | Path | None = None,
     sirocco_photoionization_data: str | Path | None = None,
     oxygen_vi_chianti_scups: str | Path | None = None,
-    oxygen_vi_norad_energy: str | Path | None = None,
-    oxygen_vi_norad_partial_photoionization: str | Path | None = None,
     resolved_bound_free: bool = True,
     include_angular_momentum_mixing: bool = True,
     include_quadrupole_angular_momentum_mixing: bool = False,
@@ -186,8 +110,6 @@ def pg1159_model_with_extended_oxygen_vi(
     minimum_mixed_principal_quantum_number: int = 7,
     maximum_mixed_principal_quantum_number: int = 10,
     minimum_mixed_angular_momentum: int = 3,
-    minimum_norad_principal_quantum_number: int = 6,
-    minimum_norad_angular_momentum: int = 3,
 ) -> PG1159NLTEModel:
     """Return a target-independent 54-level O VI PG 1159 model.
 
@@ -233,31 +155,6 @@ def pg1159_model_with_extended_oxygen_vi(
             )
         thresholds[5] = _resolved_oxygen_vi_bound_free_hybrid(
             topbase, thresholds[5]
-        )
-    if (oxygen_vi_norad_energy is None) != (
-        oxygen_vi_norad_partial_photoionization is None
-    ):
-        raise ValueError(
-            "NORAD O VI assembly requires both the energy and partial "
-            "photoionization files"
-        )
-    if oxygen_vi_norad_energy is not None:
-        if 5 not in thresholds:
-            raise ValueError("the base model has no O VI bound-free data")
-        norad = read_norad_oxygen_vi_photoionization_data(
-            oxygen_vi_norad_energy,
-            oxygen_vi_norad_partial_photoionization,
-            oxygen_vi,
-            line_collision_data=thresholds[5],
-        )
-        thresholds[5] = _supplement_oxygen_vi_bound_free(
-            thresholds[5],
-            norad,
-            oxygen_vi,
-            minimum_principal_quantum_number=(
-                minimum_norad_principal_quantum_number
-            ),
-            minimum_angular_momentum=minimum_norad_angular_momentum,
         )
     exact_electron_collisions = (
         read_chianti_term_collision_strengths(

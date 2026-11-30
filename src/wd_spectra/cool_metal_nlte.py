@@ -1,4 +1,4 @@
-"""Approximate non-LTE source functions for cool-star resonance lines."""
+"""Approximate non-LTE source functions of the Ca II H and K resonance lines."""
 
 from __future__ import annotations
 
@@ -179,7 +179,6 @@ def ca_ii_crd_resonance_source_functions(
     n_angle: int,
     half_width_angstrom: float = 800.0,
     points_per_side: int = 160,
-    frequency_dependent_source: bool = True,
 ) -> dict[tuple[int, int], FloatArray]:
     r"""Solve the Ca II H and K line source functions in complete redistribution.
 
@@ -210,15 +209,12 @@ def ca_ii_crd_resonance_source_functions(
     separate convergence checks. Returned source functions are per unit
     frequency, one ``(n_depth,)`` array per line key.
 
-    ``frequency_dependent_source``: the solved ``S_j`` is the source function
-    at the line centre, and line emission at frequency ``nu`` is
-    ``kappa_j(nu) S_j B_nu(nu, T) / B_nu(nu_j, T)``.  This is the two-level
-    non-LTE source function ``(b_u/b_l) B_nu(nu, T)`` in the Wien limit the
-    equations already assume (no stimulated emission), and it obeys
-    Kirchhoff's law in the far quasi-static wings of the He-broadened lines,
-    which span hundreds of angstroms (default since 2026-11-18).  ``False``
-    reproduces the earlier behaviour: the line-centre value at every
-    frequency.
+    The solved ``S_j`` is the source function at the line centre, and line
+    emission at frequency ``nu`` is ``kappa_j(nu) S_j B_nu(nu, T) / B_nu(nu_j, T)``.
+    This is the two-level non-LTE source function ``(b_u/b_l) B_nu(nu, T)``
+    in the Wien limit the equations already assume (no stimulated emission),
+    and it obeys Kirchhoff's law in the far quasi-static wings of the
+    He-broadened lines, which span hundreds of angstroms.
     """
 
     from ._linear_scattering import linear_lambda_operator
@@ -304,9 +300,7 @@ def ca_ii_crd_resonance_source_functions(
                     continue
                 gbar[i] += weight_i * thermal
                 for j in keys:
-                    emissivity = lines[j][k] / total[k]
-                    if frequency_dependent_source:
-                        emissivity = emissivity * planck[k] / center_planck[j]
+                    emissivity = lines[j][k] / total[k] * planck[k] / center_planck[j]
                     Gbar[(i, j)] += weight_i[:, np.newaxis] * (
                         response * emissivity[np.newaxis, :]
                     )

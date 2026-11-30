@@ -57,7 +57,7 @@ def partial_isotherm(t, x, grid):
                                 bc_type=((1, 0.), (2, 0.)), extrapolate=False)
         result = helium_minus_correction(B.WAVELENGTHS, t, structure_factor=structure, dielectric=1.)
         ratio[j] = result.factor
-        eps[j] = dielectric(t, B.DENSITY_SCALE*np.expm1(x[j])/HELIUM_MASS, energy, short_range="constant")
+        eps[j] = dielectric(t, B.DENSITY_SCALE*np.expm1(x[j])/HELIUM_MASS, energy)
         alpha[j], s0[j], s0_virial[j] = fluid.alpha, fluid.structure_zero, fluid.virial_structure_zero
         smax[j] = state.structure.max()
         closure = max(closure, state.residual)

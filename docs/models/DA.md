@@ -101,8 +101,8 @@ Other fields control numerics (`photospheric_depth_concentration`,
   temperature (3000–6000 K curves of
   [Sahu et al. 2025](https://doi.org/10.1093/mnras/staf1907), interpolated
   in 1/T). Past its 600 nm end the H–H₂ wing continues along its terminal
-  log-slope. Rohrmann et al.'s H–H₂ curve, used before 2026-11, is 0.3–0.8
-  dex weaker at 450–600 nm and made cool DAs too bright in g.
+  log-slope. Rohrmann et al.'s H–H₂ curve is 0.3–0.8 dex weaker at
+  450–600 nm and makes cool DAs too bright in g.
   From 9000 to 13,000 K: the fixed TLUSTY/SYNSPEC Allard table
   ([Hubeny & Lanz 2017](https://doi.org/10.48550/arXiv.1706.01859)).
   Above 13,000 K: temperature-dependent Allard tables for Lyα–Lyγ

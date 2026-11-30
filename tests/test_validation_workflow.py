@@ -81,7 +81,7 @@ def test_draft_and_label_selection_does_not_forge_a_physical_pass():
 def test_default_fast_stage_excludes_both_expensive_markers():
     tasks = runner.commands("fast")
     assert tasks["components"][-1] == "not canary and not spectral"
-    assert "research/cool_models" in tasks["cool-components"]
+    assert set(tasks) == {"components"}
     with pytest.raises(ValueError):
         runner.commands("cold", ["unknown"])
 
@@ -308,12 +308,12 @@ def test_pr_cold_starts_skip_preflight_only_because_tests_workflow_runs_both_tie
     tests = (ROOT / ".github/workflows/tests.yml").read_text()
     assert "  pull_request:\n" in tests
     unit = tests.split("  unit-and-component:\n", 1)[1].split("\n  fixed-spectra:", 1)[0]
-    spectra = tests.split("  fixed-spectra:\n", 1)[1].split("\n  cool-workflow-components:", 1)[0]
+    spectra = tests.split("  fixed-spectra:\n", 1)[1]
     assert "python -m pytest -m 'not canary and not spectral'" in unit
     assert 'python-version: "3.12"' in spectra
     assert "python tools/validate.py spectra $cases" in spectra
     assert "if: needs.changes.outputs.spectra == 'true'" in spectra
-    assert "python -m pytest research/cool_models" in tests
+    assert "research/cool_models" not in tests
 
 
 @pytest.mark.parametrize("job,kind", [("unit-and-component", "tests"), ("fixed-spectra", "spectra")])

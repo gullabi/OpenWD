@@ -1,7 +1,8 @@
 """Published 2024 C2 C–A band strengths (no fitted scale).
 
 Lino da Silva 2024 Einstein coefficients, with ExoMol lower-state populations
-and the unchanged 8states partition. Historical band origins are retained.
+and the unchanged 8states partition. Band origins come from the Cooper
+(1979) constants (tools/build_dq_ca_historical.py).
 The finite-bin rigid-rotor envelope is approximate, not a modern line list.
 No Swan pressure-shift law is silently assigned to this different system.
 """

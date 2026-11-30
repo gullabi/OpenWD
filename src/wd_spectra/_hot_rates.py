@@ -1,4 +1,11 @@
-"""Exact fixed-material helium rate reuse for coupled-Newton experiments."""
+"""Prepared H/He rates and radiation responses for the hot NLTE Newton solve.
+
+At fixed material (temperature, density and electron density) the collision
+rates and line-profile quadratures do not change.  These classes prepare them
+once per material state, re-solve the statistical equilibrium for new
+radiation fields exactly, and supply the population response to the
+radiation field used by the coupled Jacobian of :mod:`wd_spectra._hot_structure`.
+"""
 import numpy as np
 from . import helium_nlte as he
 from .hot_nlte import HotPopulationState
