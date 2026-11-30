@@ -1765,7 +1765,11 @@ def compute_dz(
         data.verner_photoionization,
     )
     data.require(data.helium_reos3)
-    helium_reos3 = read_helium_reos3_table(data.helium_reos3)
+    # REOS3 supplies only its non-ideal excess over the HM EOS; the HM EOS
+    # carries helium ionization (the table's isotherms cannot: dense_eos).
+    helium_reos3 = read_helium_reos3_table(data.helium_reos3).with_interpolation(
+        "hm-excess"
+    )
     from ..dense_helium_continuum import DenseHeliumCorrectionTable
 
     data.require(data.helium_minus_dense_free_free)
@@ -2120,7 +2124,7 @@ def compute_dz(
             "dense_helium_free_free": {
                 "mode": "rogers-young", "table_sha256": helium_minus_table.sha256,
             },
-            "bulk_helium_eos": helium_reos3.source,
+            "bulk_helium_eos": helium_reos3.source + "; non-ideal excess over HM",
             "microfields": "Q-MHD for He and trace H",
             "neutral_broadening": "unsold",
             "unified_metal_helium_profiles": (
