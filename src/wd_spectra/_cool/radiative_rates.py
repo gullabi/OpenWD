@@ -1,8 +1,14 @@
-"""Consistent positive heating/cooling proposal for stiff opacity changes.
+"""Cell radiative heating minus cooling in the cheap ML2 proposal models.
 
-This does not replace the formal-transfer residual. Factoring two positive
-rates avoids an artificial root when a linearized absorption prefactor
-crosses zero, while preserving the exact base value and first derivative.
+`radiative_rates` returns the linearized net radiative exchange of each cell
+and its thermal emission, both in units of sigma Teff^4. When the payload sets
+``diagnostic_positive_radiative_rates`` (the dense-helium worker), the
+exchange is instead factored into two positive rates, heating and cooling,
+each log-linear in temperature. That avoids an artificial root when a
+linearized absorption prefactor crosses zero under a stiff opacity change,
+with the same base value and first derivative. Without the flag the linear
+form is used, as in `compute_db`'s ML2 onset proposal. Neither replaces the
+formal-transfer residual of the outer solver.
 """
 import numpy as np
 from wd_spectra.constants import STEFAN_BOLTZMANN

@@ -1,19 +1,21 @@
-"""Classical helium-dominated DQs: a material adapter, not another solver.
+"""DQ material core: He/C/C2 chemistry, EOS, cold seed and the structure solve.
 
-All DQ-specific operations live here and in carbon_molecular.py. The central
-Newton/ML2/transfer implementation is used unchanged through its callbacks.
+:class:`DQMaterial` supplies the chemistry, the He-REOS.3 equation of state,
+the hydrostatic seed, the structure wavelength grid and one call into the
+shared structure solver
+(:func:`wd_spectra.adaptive_structure.solve_adaptive_lte_structure`), which
+is used unchanged through its callbacks. Opacity, scattering and the emergent
+spectrum come from the subclasses in :mod:`.opacity` and
+:mod:`.refractive_material`; :mod:`.runtime` assembles the released material.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-import hashlib
 import logging
-from pathlib import Path
 import numpy as np
 
 from ..adaptive_structure import solve_adaptive_lte_structure
-from .._domain import solve_with_screened_boundary
 from .._rosseland import rosseland_mean_from_opacity_grid
 from ..atmosphere import (
     Atmosphere,
@@ -21,57 +23,20 @@ from ..atmosphere import (
     _metal_line_opacity_sampling_grid,
 )
 from ..carbon_molecular import (
-    read_c2_cross_section_table,
     carbon_helium_lte_state,
     C2_DISSOCIATION_ENERGY_EV,
     C2_DISSOCIATION_REFERENCE,
 )
-from ..c2_profiles import (
-    C2ImpactProfiles,
-    C2RotationalProfiles,
-    ROTATIONAL_PROFILE_DESCRIPTION,
-    PROFILE_DESCRIPTION,
-    EXOMOL_PROFILE_DESCRIPTION,
-    swan_density_shift_wavenumber,
-)
-from ..eos import (
-    HeliumThermodynamics,
-    hummer_mihalas_helium_lte,
-    hummer_mihalas_helium_thermodynamics,
-)
+from ..eos import HeliumThermodynamics, hummer_mihalas_helium_lte
 from ..dense_eos import read_helium_reos3_table
 from ..dense_helium_continuum import DenseHeliumCorrectionTable
-from ..helium import (
-    helium_continuum_mass_absorption_coefficient,
-    helium_i_line_mass_absorption_coefficient,
-    helium_i_resonance_line_mass_absorption_coefficient,
-    helium_ii_line_mass_absorption_coefficient,
-    helium_rayleigh_scattering_mass_coefficient,
-)
 from ..metals import (
     read_stout_atomic_database,
     read_verner_photoionization_database,
-    metal_bound_free_mass_absorption_coefficient,
-    metal_line_mass_absorption_coefficient,
     selected_metal_lines,
 )
-from ..opacity import (
-    electron_scattering_mass_coefficient,
-    optical_depth_from_mass_opacity,
-)
-from ..radiative_transfer import emergent_flux
-from ..spectrum import Spectrum, planck_lambda_angstrom, solve_spectrum_source
-from ..models.common import (
-    ModelData,
-    ModelResult,
-    numerical_resolution,
-    validate_wavelength,
-    model_request_fingerprint,
-    atmosphere_with_model_request_fingerprint,
-    fixed_synthesis_atmosphere,
-    warn_if_atmosphere_not_converged,
-)
 from ..models.stellar import _helium_tables, _metal_structure_line_budget
+from .data import data_root
 
 
 def _complete_stationarity(solve_step, seed, max_iterations, iteration_callback):
@@ -136,12 +101,13 @@ def _complete_stationarity(solve_step, seed, max_iterations, iteration_callback)
 
 @dataclass(frozen=True)
 class DQConfig:
-    """Trace-carbon He atmosphere; carbon abundance is log10 N(C)/N(He).
+    """Physical inputs of one classical DQ atmosphere (internal).
 
-    Initial module: nonmagnetic, hydrogen-free classical DQ. Hot carbon-
-    dominated DQs, CH, DQp pressure distortions and dense-mixture thermodynamics
-    are not qualified. C2 data must be explicitly built/supplied; no download
-    or alternate-physics retry occurs during spectrum generation.
+    :func:`wd_spectra._dq.runtime.make_material` builds it from the public
+    :class:`wd_spectra.models.dq.DQConfig`, and ``run.json`` records it.
+    Trace carbon in a hydrogen-free, nonmagnetic helium atmosphere; the
+    carbon abundance is log10 N(C)/N(He). C2 data must be supplied; nothing is
+    downloaded during spectrum generation.
     """
 
     effective_temperature: float = 8000.0
@@ -150,22 +116,19 @@ class DQConfig:
     quality: str = "standard"
     c2_table_path: str | None = None
     mixing_length_alpha: float = 1.25
-    nonideal_carbon_ionization: bool = True
     molecular_structure_resolving_power: float = 1500.0
-    # Smooth band opacity before transfer; no post-synthesis smoothing.
-    molecular_line_profile: str = "rotational_overlap"
-    swan_pressure_shift: str = "none"
-    helium_eos: str = "ideal"
-    # Research constitutive data, not an enabled production default. Its
-    # bounded wavelength domain is also used for structure convergence.
+    # Dense-helium He- free-free correction table (Iglesias et al. 2002);
+    # None selects the packaged table. Its wavelength domain also bounds the
+    # structure grid.
     helium_dense_continuum_path: str | None = None
-    # He- free-free below John's (1994) 0.5063-micron edge (see
-    # helium_minus_free_free_coefficient); production DQ selects "partial-wave".
-    helium_minus_free_free: str = "automatic"
 
 
 class DQMaterial:
-    """EOS, opacity and convection inputs owned exclusively by DQ."""
+    """Chemistry, EOS, seed and structure-solve driver of the DQ material.
+
+    Subclasses supply ``absorption(current, wavelength)``,
+    ``scattering(current, wavelength)`` and ``spectrum(...)``.
+    """
 
     _ATOMIC_WAVELENGTH_BOUNDS_ANGSTROM = (100.0, 100_000.0)
     seed_tau_min = 1.0e-12
@@ -173,20 +136,15 @@ class DQMaterial:
 
     def __init__(self, config, data, table):
         self.config, self.table = config, table
-        if config.helium_dense_continuum_path and config.helium_eos != "reos3":
-            raise ValueError("dense DQ continuum experiment requires helium_eos='reos3'")
-        self.dense_continuum = (
-            DenseHeliumCorrectionTable(config.helium_dense_continuum_path)
-            if config.helium_dense_continuum_path else None
+        self.dense_continuum = DenseHeliumCorrectionTable(
+            config.helium_dense_continuum_path or data_root() / "correction.npz"
         )
         # Ideal-excess interpolation: the same He-REOS.3 data, but with the
         # exact ideal-gas limit and continuous c_P, Q and nabla_ad between the
         # 1.7-2x spaced table isotherms (see HeliumREOS3Table).
-        self.helium_reos3 = (
-            read_helium_reos3_table(data.helium_reos3).with_interpolation("ideal-excess")
-            if config.helium_eos == "reos3"
-            else None
-        )
+        self.helium_reos3 = read_helium_reos3_table(
+            data.helium_reos3
+        ).with_interpolation("ideal-excess")
         self.atomic = read_stout_atomic_database(
             data.stout, elements=("C",), maximum_charge=3
         )
@@ -195,43 +153,11 @@ class DQMaterial:
         )
         self.he_i, self.he_ii = _helium_tables(data)
         self.cached = None
-        # Declared once from a fixed physical wavelength domain, then reused
-        # by both the structure and formal spectrum.  In particular, the
-        # requested output interval must never select a different set of
-        # carbon lines.
-        self.atomic_transitions = None
-        self.atomic_transition_lines = None
-        # Backward-compatible diagnostic name used by existing research
-        # scripts.  It refers to the same immutable declaration.
-        self.structure_transitions = None
-        self.atomic_transition_policy = None
-        self.c2_profiles = (
-            C2RotationalProfiles(table)
-            if config.molecular_line_profile == "rotational_overlap"
-            else (
-                C2ImpactProfiles(
-                    table,
-                    prescription=(
-                        "exomol_default"
-                        if config.molecular_line_profile == "exomol_default"
-                        else "synspec_standard"
-                    ),
-                )
-                if config.molecular_line_profile != "line_bin"
-                else None
-            )
-        )
-        self.c2_swan_profiles = (
-            (
-                C2RotationalProfiles(table, component="swan")
-                if config.molecular_line_profile == "rotational_overlap"
-                else C2ImpactProfiles(
-                    table, component="swan", prescription=self.c2_profiles.prescription
-                )
-            )
-            if config.swan_pressure_shift == "blouin2019"
-            else None
-        )
+        # Carbon lines that refine the structure wavelength grid, selected
+        # once from a fixed physical wavelength domain; the requested output
+        # interval never changes them.
+        self.structure_grid_lines = None
+        self.structure_grid_line_policy = None
 
     def chemistry(self, current):
         if self.cached is not None and self.cached[0] is current:
@@ -241,107 +167,26 @@ class DQMaterial:
             self.atomic,
             self.config.log_carbon_to_helium,
             self.table,
-            nonideal_ionization=self.config.nonideal_carbon_ionization,
-            helium_reos3_table=self.helium_reos3,
+            self.helium_reos3,
         )
         self.cached = answer
         return answer
 
     def with_temperature(self, seed, temperature):
-        if self.helium_reos3 is not None:
-            # The coupled closure constructs its own strict REOS host state;
-            # do not first compute and then discard an ideal-pressure state.
-            return self.chemistry(replace(seed, temperature=np.asarray(temperature)))[0]
-        he = hummer_mihalas_helium_lte(
-            temperature,
-            seed.gas_pressure,
-            correlated_microfields=True,
-            neutral_radius_scale=0.5,
-        )
-        a = replace(
-            seed,
-            temperature=np.asarray(temperature),
-            helium_lte_state=he,
-            mass_density=he.mass_density,
-            electron_density=he.electron_density,
-        )
-        return self.chemistry(a)[0]
+        # The coupled closure constructs its own strict REOS host state.
+        return self.chemistry(replace(seed, temperature=np.asarray(temperature)))[0]
 
-    def absorption(self, current, wavelength, *, include_c2=True, structure=False):
-        a, carbon, c2 = self.chemistry(current)
-        self._declare_atomic_transitions(a, carbon)
-        dense = (
-            self.dense_continuum.correction(
-                wavelength, a.temperature, a.helium_lte_state.neutral_he_density
-            ) if self.dense_continuum is not None else None
-        )
-        opacity = helium_continuum_mass_absorption_coefficient(
-            a,
-            wavelength,
-            include_electron_scattering=False,
-            include_rayleigh_scattering=False,
-            helium_minus_correction=dense,
-            helium_minus_prescription=self.config.helium_minus_free_free,
-        )
-        opacity += helium_i_line_mass_absorption_coefficient(
-            a, wavelength, self.he_i
-        )
-        opacity += helium_i_resonance_line_mass_absorption_coefficient(a, wavelength)
-        opacity += helium_ii_line_mass_absorption_coefficient(
-            a, wavelength, stark_table=self.he_ii
-        )
-        opacity += metal_bound_free_mass_absorption_coefficient(
-            a, wavelength, self.atomic, carbon, self.photo
-        )
-        opacity += metal_line_mass_absorption_coefficient(
-            a,
-            wavelength,
-            self.atomic,
-            carbon,
-            minimum_oscillator_strength=self._ATOMIC_MINIMUM_OSCILLATOR_STRENGTH,
-            maximum_lines=None,
-            transition_keys=self.atomic_transitions,
-        )
-        if include_c2:
-            cross_section = (
-                self.c2_profiles.cross_section(
-                    wavelength, a.temperature, carbon.host_ion_number_density[0]
-                )
-                if self.c2_profiles is not None
-                else self.table.cross_section_for_wavelength_temperature(
-                    wavelength, a.temperature
-                )
-            )
-            if self.c2_swan_profiles is not None:
-                neutral = carbon.host_ion_number_density[0]
-                unshifted = self.c2_swan_profiles.cross_section(
-                    wavelength, a.temperature, neutral
-                )
-                shifted = self.c2_swan_profiles.cross_section(
-                    wavelength,
-                    a.temperature,
-                    neutral,
-                    wavenumber_shift=swan_density_shift_wavenumber(a.mass_density),
-                )
-                # Shift d-a Swan opacity alone, not Phillips/Ballik-Ramsay/
-                # other C2 systems, and never the atomic carbon spectrum.
-                cross_section = np.maximum(cross_section - unshifted, 0) + shifted
-            opacity += cross_section * (c2 / a.mass_density)[None, :]
-        return opacity
+    def _structure_sampling_lines(self, atmosphere):
+        """Select, once per model, the carbon lines that refine the structure grid.
 
-    def _declare_atomic_transitions(self, atmosphere, carbon=None):
-        """Freeze a query-independent carbon-line declaration for this model.
-
-        The finite line budget remains the public DQ structure budget, but its
-        selection is made over the full declared radiative domain and only
-        once.  Formal spectra therefore use precisely the lines whose opacity
-        shaped the converged atmosphere, including distant line wings.
+        The finite line budget is the public DQ structure budget, selected
+        flux-weighted over the full declared radiative domain. The opacity
+        itself uses every declared carbon line (see :mod:`.opacity`).
         """
 
-        if self.atomic_transition_lines is not None:
-            return self.atomic_transition_lines
-        if carbon is None:
-            carbon = self.chemistry(atmosphere)[1]
+        if self.structure_grid_lines is not None:
+            return self.structure_grid_lines
+        carbon = self.chemistry(atmosphere)[1]
         weights = {
             ("C", i): float(np.max(p / carbon.element_number_density["C"]))
             for i, p in enumerate(carbon.ion_number_density["C"])
@@ -363,57 +208,34 @@ class DQMaterial:
             weights,
             flux_weighted=True,
         ))
-        keys = tuple(
-            (ion.element, ion.charge, line.lower_index, line.upper_index)
-            for ion, line in lines
-        )
-        self.atomic_transition_lines = lines
-        self.atomic_transitions = keys
-        self.structure_transitions = keys
-        self.atomic_transition_policy = {
+        self.structure_grid_lines = lines
+        self.structure_grid_line_policy = {
             "wavelength_bounds_angstrom": [lower, upper],
             "minimum_oscillator_strength": self._ATOMIC_MINIMUM_OSCILLATOR_STRENGTH,
             "maximum_lines": budget,
             "budget_policy": budget_policy,
             "metal_number_fraction": metal_number_fraction,
-            "selected_lines": len(keys),
-            "query_independent": True,
-            "shared_by_structure_and_synthesis": True,
+            "selected_lines": len(lines),
         }
         return lines
 
-    def scattering(self, current, wavelength):
-        a = self.chemistry(current)[0]
-        return electron_scattering_mass_coefficient(a)[
-            None, :
-        ] + helium_rayleigh_scattering_mass_coefficient(a, wavelength)
-
     def thermodynamics(self, current):
-        # Same declared trace-species approximation as the DZ adapter; do
-        # not silently add pure-He dense-fluid chemistry to a carbon mixture.
-        if self.helium_reos3 is not None:
-            current = self.chemistry(current)[0]
-            pressure = np.asarray(current.metadata["dq_helium_host_pressure"])
-            _, heat, expansion, gradient, inside = self.helium_reos3.thermodynamics(
-                pressure, current.temperature
-            )
-            if not np.all(inside):
-                raise ValueError("DQ He-REOS.3 thermodynamics outside supplied EOS domain")
-            # Analytic derivatives of the same smooth interpolant used for
-            # the density, never a finite difference across table knots.
-            return HeliumThermodynamics(
-                specific_heat_constant_pressure=heat,
-                density_temperature_derivative=expansion,
-                adiabatic_temperature_gradient=gradient,
-            )
-        else:
-            pressure = current.gas_pressure
-        return hummer_mihalas_helium_thermodynamics(
-            current.temperature,
-            pressure,
-            correlated_microfields=True,
-            neutral_radius_scale=0.5,
-            helium_reos3_table=self.helium_reos3,
+        # Trace-carbon approximation, as for the DZ adapter: the He-REOS.3
+        # host derivatives at the host pressure. No dense-fluid He/C mixture
+        # chemistry is added.
+        current = self.chemistry(current)[0]
+        pressure = np.asarray(current.metadata["dq_helium_host_pressure"])
+        _, heat, expansion, gradient, inside = self.helium_reos3.thermodynamics(
+            pressure, current.temperature
+        )
+        if not np.all(inside):
+            raise ValueError("DQ He-REOS.3 thermodynamics outside supplied EOS domain")
+        # Analytic derivatives of the same smooth interpolant used for
+        # the density, never a finite difference across table knots.
+        return HeliumThermodynamics(
+            specific_heat_constant_pressure=heat,
+            density_temperature_derivative=expansion,
+            adiabatic_temperature_gradient=gradient,
         )
 
     def hydrostatic_seed(self, teff, logg, n_depth):
@@ -429,9 +251,7 @@ class DQMaterial:
             correlated_microfields=True,
             metal_database=self.atomic,
             metal_abundances={"C": self.config.log_carbon_to_helium},
-            include_dense_helium_metal_ionization=(
-                self.config.nonideal_carbon_ionization
-            ),
+            include_dense_helium_metal_ionization=True,
             helium_reos3_table=self.helium_reos3,
         )
 
@@ -453,7 +273,7 @@ class DQMaterial:
             hi,
             int(np.ceil(c.molecular_structure_resolving_power * np.log(hi / lo))) + 1,
         )
-        lines = self._declare_atomic_transitions(seed)
+        lines = self._structure_sampling_lines(seed)
         metal, _ = _metal_line_opacity_sampling_grid(
             np.array([line.wavelength_vacuum_angstrom for _, line in lines])
         )
@@ -465,10 +285,8 @@ class DQMaterial:
                 np.arange(480, 700.1, 1.0),
             ]
         )
-        if self.dense_continuum is not None:
-            lower, upper = self.dense_continuum.wavelength_bounds
-            grid = np.unique(np.r_[lower, grid[(grid >= lower) & (grid <= upper)], upper])
-        return grid
+        lower, upper = self.dense_continuum.wavelength_bounds
+        return np.unique(np.r_[lower, grid[(grid >= lower) & (grid <= upper)], upper])
 
     def solve(
         self,
@@ -511,7 +329,7 @@ class DQMaterial:
         cached_absorption = [None, None]
 
         def absorption(current):
-            value = self.absorption(current, wave, structure=True)
+            value = self.absorption(current, wave)
             cached_absorption[:] = [current, value]
             return value
 
@@ -556,11 +374,7 @@ class DQMaterial:
                 iteration_callback=callback,
                 metadata=dict(
                     composition="He/C/C2",
-                    eos=(
-                        "He-REOS.3 host + coupled trace-carbon pressure"
-                        if self.helium_reos3 is not None
-                        else "coupled-charge-particle-pressure-He-C-C2"
-                    ),
+                    eos="He-REOS.3 host + coupled trace-carbon pressure",
                     dq_material_revision=7,
                     c2_dissociation_energy_ev=C2_DISSOCIATION_ENERGY_EV,
                     c2_dissociation_reference=C2_DISSOCIATION_REFERENCE,
@@ -568,15 +382,18 @@ class DQMaterial:
                     carbon_abundance=self.config.log_carbon_to_helium,
                     carbon_molecules_in_structure=True,
                     carbon_molecular_opacity=self.table.source,
-                    atomic_transition_policy=self.atomic_transition_policy,
-                    molecular_line_profile=self.config.molecular_line_profile,
-                    swan_pressure_shift=self.config.swan_pressure_shift,
-                    dense_helium_continuum=(self.dense_continuum.metadata if self.dense_continuum else None),
-                    dense_helium_continuum_sha256=(self.dense_continuum.sha256 if self.dense_continuum else None),
+                    structure_grid_carbon_lines=self.structure_grid_line_policy,
+                    c2_line_opacity=(
+                        "Swan: line list with thermal Doppler profiles; other "
+                        "systems: binned ExoMol 8states cross sections"
+                    ),
+                    swan_pressure_shift=(
+                        "Blouin & Dufour (2019) 0.2 rho eV, averaged over each depth cell"
+                    ),
+                    dense_helium_continuum=self.dense_continuum.metadata,
+                    dense_helium_continuum_sha256=self.dense_continuum.sha256,
                     convection_thermodynamics=(
                         "trace-carbon approximation: He-REOS.3 host derivatives"
-                        if self.helium_reos3 is not None
-                        else "trace-carbon approximation: existing HM helium derivatives"
                     ),
                     helium_neutral_radius_scale=0.5,
                 ),
@@ -584,40 +401,4 @@ class DQMaterial:
 
         return _complete_stationarity(
             solve_step, seed, max_iterations, iteration_callback
-        )
-
-    def spectrum(self, atmosphere, wavelength, n_angle, *, include_c2=True):
-        a = self.chemistry(atmosphere)[0]
-        absorption = self.absorption(a, wavelength, include_c2=include_c2)
-        scattering = self.scattering(a, wavelength)
-        tau = optical_depth_from_mass_opacity(a.column_mass, absorption + scattering)
-        planck = planck_lambda_angstrom(wavelength[:, None], a.temperature[None, :])
-        source, _, meta = solve_spectrum_source(
-            tau,
-            planck,
-            absorption,
-            scattering,
-            wavelength=wavelength,
-            n_angle=n_angle,
-            discretization="formal-linear",
-        )
-        flux = emergent_flux(tau, source, n_angle=n_angle)
-        return Spectrum(
-            wavelength,
-            flux,
-            {
-                **meta,
-                "transfer_discretization": "formal-linear",
-                "composition": "He/C/C2",
-                "wavelength_medium": "vacuum",
-                "flux_convention": "surface F_lambda",
-                "flux_unit": "erg s^-1 cm^-2 Angstrom^-1",
-                "molecular_line_profile": self.config.molecular_line_profile,
-                "swan_pressure_shift": self.config.swan_pressure_shift,
-                "dense_helium_continuum_sha256": (self.dense_continuum.sha256 if self.dense_continuum else None),
-                "c2_opacity": (
-                    self.table.source if include_c2 else "diagnostically omitted"
-                ),
-                "atomic_transition_policy": self.atomic_transition_policy,
-            },
         )

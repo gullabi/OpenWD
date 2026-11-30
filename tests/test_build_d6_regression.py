@@ -18,7 +18,7 @@ SPEC = importlib.util.spec_from_file_location(
 )
 BUILDER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BUILDER)
-SOURCE = ROOT / "tests" / "data" / "d6_regressions" / "warm_v6_si_ii_j_resolved"
+SOURCE = ROOT / "tests" / "data" / "d6_regressions" / "warm_v8_whole_column_line_support"
 SOURCE_SEED = SOURCE.with_name(SOURCE.name + "-seed.npz")
 
 
@@ -59,7 +59,7 @@ def test_original_immutable_capsule_decodes_without_trajectory():
         "70574a3c78a74f55e4c6c75c2b4f2b0d16b7d61a1ef398891de93a1aac8cb338"
     )
     assert BUILDER.digest(SOURCE / "j1637.npz") == (
-        "9226cd41810313fbd7810a8a808e7ef654136d8f459b4298e9ac3de8cc23c6ff"
+        "d22c36169e769f4384d514dd2e6981032feaac26217b6e771c12610ac7bbf9e4"
     )
     arrays, manifest, archive = BUILDER.frozen_source(SOURCE, asdict(D6Config()))
     assert set(arrays) == {

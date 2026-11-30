@@ -86,22 +86,19 @@ Without it, the script uses `paper_dah_config` (see
   [H2db data](https://doi.org/10.18419/DARUS-2118)). π components absorb in
   proportion to sin²ψ and σ± components to (1 + cos²ψ)/2, where ψ is the
   angle between the field and the ray.
-- **Line profiles.** By default each component has the Kurucz/Griem Stark
-  profile
+- **Line profiles.** Each component has the Kurucz/Griem Stark profile
   ([Kurucz 1970](https://articles.adsabs.harvard.edu/pdf/1970SAOSR.309.....K)),
   as in [Moss et al. (2024)](https://doi.org/10.1093/mnras/stad3825). The
-  opt-in `balmer_line_broadening="motional"` gives Hα and Hβ components
-  motional Stark profiles instead (see [options](#other-physics-options)).
-  The component strengths are normalized so that their sum equals the
-  zero-field line strength.
+  component strengths are normalized so that their sum equals the zero-field
+  line strength.
 - **Continuum and EOS above 1 MG.** Each surface element solves a magnetic
   Saha/Hummer–Mihalas equilibrium on the fixed temperature–pressure
   structure. It includes Landau-quantized free charges, field-dependent bound
   energies and centred-motion transverse masses. H I bound–free opacity for
   n = 1–8 uses rigid-wavefunction (RWA) photoionization cross sections
   ([Rohrmann 2026](https://doi.org/10.1051/0004-6361/202658917)). At or below
-  1 MG the zero-field EOS and continuum apply. Cyclotron absorption is off
-  by default; `include_cyclotron_absorption=True` adds it to the synthesis.
+  1 MG the zero-field EOS and continuum apply. Cyclotron absorption is not
+  included.
 - **Transfer.** Scalar Stokes I by default, with the angle-weighted π and σ±
   opacities. Full IQUV transfer is optional.
 
@@ -144,6 +141,9 @@ paper prescription on three representative stars with the
 [current regression controls](../../tests/data/approved_regressions/README.md).
 Separate J1007 and J1254 cold canaries calculate new atmospheres and require
 the equilibrium checks and absolute-flux agreement.
+`research/validate_dah_observed.py` runs cold-start models of the observed
+validation targets at their published parameters and scores them against the
+bundled spectra.
 
 ## Other physics options
 
@@ -155,9 +155,30 @@ the equilibrium checks and absolute-flux agreement.
 | `include_finite_nuclear_mass` | `False` | H2db component positions for a finite proton mass: tracks read at β/μ² and shifted by −Δm ħω_cp ([Wunner et al. 1985](https://ui.adsabs.harvard.edu/abs/1985A%26A...149..102W), Eq. 1; [Pavlov & Mészáros 1993](https://doi.org/10.1086/173274), Eq. 2.12a); at 150–400 MG it moves Hα σ− by 1.5–10.5 Å and Hβ σ− by 0.4–3.8 Å (components in 3400–8000 Å); π stationary points are unchanged. |
 | `include_intrashell_lines` | `False` | The n=2 → 2 components 2p−1 → 2s0 and 2s0 → 2p+1 (σ, q = +1) and 2p0 → 2s0 (π), which exist only in a field and have no zero-field line: absolute opacity from the H2db oscillator strength f = E d/3 (about 0.18–0.20 at 300–400 MG) and the LTE share of the n=2 shell in the lower substate, thermal Doppler profile. The σ pair lies in 3400–8000 Å at about 255–660 MG (both lines at 285–610 MG; 5182 and 5546 Å at 400 MG). With Doppler profiles the absorption of each line is about an ångström wide at one field value and nearly averages out on a disk (and needs field bins far finer than the defaults; `disk_component_drift_angstrom` counts these lines when the option is on). Its magneto-optical (Faraday) wing does not: in full Stokes it shifts the continuum V/I by up to ~0.02 over hundreds of ångströms (a 450 MG dipole at 16 kK), so switching this on changes the continuum polarization, not only adds narrow lines. The motional Stark width is not included. Synthesis only, as the structure uses no magnetic lines. |
 | `balmer_line_broadening` | `"zero_field_stark"` | `"motional"`: above 1 MG each Hα and Hβ component in the motional Stark table takes a one-sided exponential (mean shift s = Δα kT β²/M) convolved with the thermal Doppler profile in place of the zero-field Stark kernel (Pavlov & Mészáros 1993, Eqs. 3.27–3.31; Rosato 2023, Eq. 3). Where second order fails (most Hβ components, the Hα 3s0/3d0 pair near 280 MG) the component takes the exact F-averaged profile from diagonalising H_B + F x (infinite nuclear mass), tabulated as quantiles on a field and temperature grid, with the strength that falls in its window between neighbouring zero-field lines. Components above a Landau threshold, those whose lower level mixes with the n = 3–4 manifold (2p+1 at 315–405 MG; a single field node where the lower level mixes in a few F cells is bridged by its neighbours), and all higher Balmer lines keep the zero-field kernel. |
-| `motional_scale` | `1.0` | Factor on the motional shift s; `0` leaves the Doppler profile alone. Used only with `"motional"`. |
-| `include_paschen_brackett_lines` | `False` | The H2db components of the Paschen and Brackett lines (lower level n=3, 4, upper n′ > n), which the field moves into 3400–8000 Å (at 150–320 MG mostly the q = +1 components). Each zero-field line (Tremblay–Bergeron Stark–Doppler opacity) is shared among its components with their Δm-resolved oscillator strengths E d from H2db and the LTE share of the lower substate among the n² substates of its shell, scaled by the local shell population as the Balmer lines are; unlike the Balmer route, lines are not renormalized to their zero-field strength. Reads `h2db_paschen_brackett_subset.npz` (β ≤ 0.25, B ≤ 1175 MG; transitions whose f reaches 10⁻³ inside 3400–8000 Å); a larger field raises. Widths are the zero-field Stark–Doppler profiles of the parent lines (no motional Stark broadening); same-shell n → n lines are not included. Synthesis only. |
-| `include_cyclotron_absorption` | `False` | Free electrons in the field: the zero-field free–free and Thomson terms are replaced by the cold magneto-ionic coefficients of the two circular modes, with the Doppler-broadened cyclotron resonance at λ_c = 2πm_e c²/(eB) (10 710 Å / B[100 MG]) and its dispersion (Faraday rotation and conversion); wing collision rate = the zero-field free–free rate. Synthesis only: the structure stays the nonmagnetic DA. The code removed upstream on 2026-10-29, restored opt-in. |
+| `motional_scale` | `1.0` | Scales motional shifts and tabulated wavelength offsets. At `0`, components with a motional kernel use thermal Doppler profiles with their unperturbed strengths. For scales between `0` and `1`, blend the unperturbed Doppler and scaled tabulated profiles in proportion to the scale. Above `1`, keep the tabulated strengths. Used only with `"motional"`. |
+| `include_paschen_brackett_lines` | `False` | The H2db components of the Paschen and Brackett lines (lower level n=3, 4, upper n′ > n), which the field moves into 3400–8000 Å (at 150–320 MG mostly the q = +1 components). Each zero-field line (Tremblay–Bergeron Stark–Doppler opacity) is shared among its components with their Δm-resolved oscillator strengths E d from H2db and the LTE share of the lower substate among the n² substates of its shell, scaled by the local shell population as the Balmer lines are; unlike the Balmer route, lines are not renormalized to their zero-field strength. Reads `h2db_paschen_brackett_subset.npz` (β ≤ 0.25; transitions whose f reaches 10⁻³ inside 3400–8000 Å). The common table limit is about 1175 MG, or 1174 MG with `include_finite_nuclear_mass=True` because the position correction increases the lookup field. Widths are the zero-field Stark–Doppler profiles of the parent lines (no motional Stark broadening); same-shell n → n lines are not included. Synthesis only. |
+| `include_cyclotron_absorption` | `False` | Replaces the zero-field free–free and Thomson terms with the cold magneto-ionic response, including cyclotron absorption, scattering and dispersion. Applies during synthesis on the nonmagnetic DA structure. |
+
+### Cyclotron synthesis
+
+The co-rotating circular component has a Doppler-broadened resonance at
+λ_c = 2πm_e c²/(eB), about 10,710 Å × (100 MG / B). For example, a 300 MG
+field puts the core near 3570 Å, below the default grid's 3600 Å start. Pass
+an explicit wavelength grid such as `np.arange(3500.0, 3700.01, 0.25)` to
+`run_model` to sample that core. Check wavelength convergence for the
+fields, ray angles and instrumental resolution used in a fit.
+
+For a built-in dipole, set `disk_field_bins=None` and leave
+`disk_component_drift_angstrom=None`. Both compression modes can shift
+cyclotron features by replacing a range of fields with a representative
+value. For custom surface maps, check convergence with surface resolution.
+
+The wing collision rate uses the zero-field free–free opacity. Even with
+full-Stokes transfer, cyclotron scattering uses the scalar mean intensity
+at each wavelength, projected into the outgoing polarization. This
+approximation omits the angular and polarization dependence of the incoming
+radiation and frequency redistribution. Treat inferred resonance-core
+amplitudes and polarizations as exploratory.
 
 `paper_dah_config(**parameters)` returns a `DAHConfig` with the zero-field
 EOS and H I bound–free opacity at all fields (`include_rwa_photoionization`,
@@ -211,16 +232,21 @@ from `DAHConfig`.
 
 - Accuracy degrades above about 100 MG. At high fields, stationary
   components dominate, and their shapes need a joint Stark–Zeeman treatment
-  that the per-component Kurucz/Griem profiles do not provide. The opt-in
-  motional profiles cover only the Hα and Hβ components in their table.
+  that the per-component Kurucz/Griem profiles do not provide.
 - The RWA bound–free opacity is tested against quantum cross sections only
   up to about 200 MG. Above 200 MG of visible field, the continuum is
   uncertain; the metadata records a `domain_notes` entry.
-- The atmosphere structure is nonmagnetic. Magnetic Lyman lines, H13 and
-  higher above 1 MG, and strong-field molecules are absent. Paschen and
-  Brackett lines are absent by default; the opt-in
-  `include_paschen_brackett_lines` covers only the window-selected
-  components and uses zero-field line widths.
+- The atmosphere structure is nonmagnetic. The synthesis omits magnetic Lyman
+  lines, H13 and higher above 1 MG, and strong-field molecules. The opt-in
+  Paschen and Brackett synthesis covers only the window-selected components
+  and uses zero-field line widths.
+- The Balmer motional table samples the field at 5 MG intervals. When
+  adjacent samples use different kernels, their opacity and dispersion
+  are blended at the local component frequency. At the table boundaries the
+  endpoint kernels taper onto the Stark fallback over one field interval.
+  This interpolation keeps the transition continuous. Accuracy between
+  samples remains limited where profiles change rapidly with field. Older
+  external Hα-only tables are still supported with their second-order kernels.
 - The accepted range (5000–40,000 K, log g 7–9.5) is wider than the tested
   sample.
 

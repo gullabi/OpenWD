@@ -17,12 +17,15 @@ from .hot import DOConfig, DAOConfig, validate_config
 from .common import ModelData
 
 
-# Production cold starts of the in-process molecular DAB closure that passed the
-# native certificate (2026-10-13). Provenance only; never selects equations.
+# Cold starts of the in-process molecular DAB closure that passed the native
+# certificate (docs/tested-temperature-ranges.md). Provenance only; never
+# selects equations.
 _MOLECULAR_DAB_TESTED_POINTS = frozenset({
     (7500, 8.0, -2.0), (8000, 8.0, -2.0), (9000, 8.0, -2.0), (10000, 8.0, -2.0),
     (12000, 8.0, 0.0), (12000, 9.0, 0.0), (15000, 9.0, 0.0),
 })
+# Dense-helium DB cold starts at log g = 8 that passed the independent audit.
+_DENSE_DB_TESTED_TEFF = (4500, 5000, 5500, 6000, 6500, 7000, 8000)
 
 
 @dataclass(frozen=True)
@@ -40,11 +43,18 @@ class PhysicsSelectionPolicy:
 
 @dataclass(frozen=True)
 class PhysicsSelection:
+    """The workflow `select_physics` chose, and why.
+
+    ``tested_point`` marks a parameter point listed in
+    docs/tested-temperature-ranges.md. ``in_development`` marks a workflow
+    that the documentation still lists as in development (only DQ).
+    """
+
     workflow: str
     reason: str
     diagnostics: Mapping[str, object]
     tested_point: bool
-    experimental: bool
+    in_development: bool
 
 
 def _helium_probe(config, data):
@@ -140,6 +150,7 @@ def _molecular_probe(config):
 
 from .pg1159 import PG1159Config, validate_config as validate_pg1159_config
 from .d6 import D6Config
+from .warm_dq import WarmDQConfig, validate_config as validate_warm_dq_config
 from .dah import DAHConfig
 from .sdb import SdBConfig, validate_config as validate_sdb_config
 
@@ -153,8 +164,8 @@ def select_physics(config, *, data=None, policy=PhysicsSelectionPolicy()):
     """
     if not isinstance(config, (DAConfig, DAZConfig, DBConfig, DABConfig, DZConfig,
                                DQConfig, DOConfig, DAOConfig, PG1159Config, D6Config,
-                               DAHConfig, SdBConfig)):
-        raise TypeError('expected a DAConfig, DAZConfig, DBConfig, DABConfig, DZConfig, DQConfig, DOConfig, DAOConfig, PG1159Config, D6Config, DAHConfig or SdBConfig')
+                               DAHConfig, SdBConfig, WarmDQConfig)):
+        raise TypeError('expected a DAConfig, DAZConfig, DBConfig, DABConfig, DZConfig, DQConfig, DOConfig, DAOConfig, PG1159Config, D6Config, DAHConfig, SdBConfig or WarmDQConfig')
     data = ModelData.default() if data is None else data
     t, g = config.effective_temperature, config.logg
     if not np.isfinite(t) or t <= 0 or not np.isfinite(g):
@@ -189,6 +200,19 @@ def select_physics(config, *, data=None, policy=PhysicsSelectionPolicy()):
             False,
             False,
         )
+    if isinstance(config, WarmDQConfig):
+        validate_warm_dq_config(config)
+        return PhysicsSelection(
+            "warm-dq",
+            "Carbon-rich bulk LTE mixture with atomic hydrogen and helium, "
+            "shared trust-region solver",
+            {"bulk_metal_charge_pressure_closure": True,
+             "hydrogen_in_mixture": config.log_carbon_to_hydrogen is not None,
+             "helium_in_mixture": config.log_carbon_to_helium is not None,
+             "trace_host": None},
+            False,
+            False,
+        )
     if isinstance(config, SdBConfig):
         validate_sdb_config(config)
         return PhysicsSelection(
@@ -197,13 +221,13 @@ def select_physics(config, *, data=None, policy=PhysicsSelectionPolicy()):
     if isinstance(config, PG1159Config):
         validate_pg1159_config(config)
         return PhysicsSelection("pg1159", "Bulk He/C/O NLTE with shared trust-region solver",
-            {"nlte_charge_feedback": True, "trace_opacity_in_structure": False}, False, True)
+            {"nlte_charge_feedback": True, "trace_opacity_in_structure": False}, False, False)
     if isinstance(config, (DOConfig, DAOConfig)):
         validate_config(config)
         return PhysicsSelection(
             "dao" if isinstance(config, DAOConfig) else "do",
             "Restricted H/He NLTE with shared thermal Newton solver",
-            {"nlte_charge_feedback": False, "metals": False}, False, True)
+            {"nlte_charge_feedback": False, "metals": False}, False, False)
     if isinstance(config, DQConfig):
         return PhysicsSelection(
             "dq",
@@ -251,8 +275,8 @@ def select_physics(config, *, data=None, policy=PhysicsSelectionPolicy()):
                 else "Dense neutral trace-ion treatment is not indicated by the photospheric screen"
             ),
             d,
-            g == 8 and t in ((5000, 8000) if dense else (10000, 22000)),
-            bool(dense),
+            g == 8 and t in (_DENSE_DB_TESTED_TEFF if dense else (10000, 22000)),
+            False,
         )
     if isinstance(config, DABConfig):
         d = _molecular_probe(config)

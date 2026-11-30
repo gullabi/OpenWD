@@ -49,6 +49,26 @@ If a production model fails its stationarity check, try
 `photospheric_depth_concentration=2`. This fixed the model at 27,000 K and
 log g = 9.25.
 
+With column-mass cells the depth points are fixed in column mass. They start
+at the gray seed's Rosseland depths, which put too many of them below the
+photosphere of a cool DB once the He⁻ free–free opacity has relaxed. After the
+lower boundary is settled, the solver moves the points onto the intended
+Rosseland-depth distribution of the relaxed model and solves again, until no
+point is more than half an interval from its target. At 7500 K and log g = 6
+this gives 28 points across 0.01 < τ < 10 instead of 13; the bolometric
+flux of the spectrum falls from 1.018 to 1.0025 σT⁴ (refinement 4) and
+agrees with depth refinement 1 to 0.2%. The UV and optical flux drop by
+3.7% and 1.5%. These cool models take about 50% longer.
+
+At the top of the convection zone the Newton tangent of the ML2 flux is zero
+on the radiative side of the onset, so an energy solve can sit just
+subadiabatic with its trust region shrinking (cold 7500 K, log g = 6.5).
+Once the all-depth flux is within tolerance, a rejected Newton direction or a
+step that needed a line-search factor below one half is followed by a
+proposal from a cheap energy model that keeps the ML2 law exact in the
+convective-element velocity. That proposal cannot certify stationarity; the
+certificate still needs a measured Newton correction.
+
 ## Physics
 
 ### Warm DBs
@@ -74,9 +94,32 @@ log g = 9.25.
   update [Beauchamp et al. (1997)](https://doi.org/10.1086/312961). Unsöld
   (1955) van der Waals broadening. The He I resonance series is included in
   the blanketing.
+- **Infrared He I lines.** 31 lines redward of the tables (8361 Å–7.4 µm):
+  He I 10830 and 20581 and the lines from the n = 3 terms (12528, 12785/90,
+  17002, 18686/97, 19089, 21120/32 Å and others). NIST ASD wavelengths and
+  oscillator strengths, Voigt profiles with the electron (and, for 10830,
+  20581 and 21120, He⁺) impact widths and shifts of STARK-B
+  ([Dimitrijević & Sahal-Bréchot 1990](https://ui.adsabs.harvard.edu/abs/1990A%26AS...82..519D);
+  [Terzi et al. 1998](https://doi.org/10.1051/aas:1998320)), Ali–Griem
+  resonance broadening of the np ¹P levels and Unsöld van der Waals
+  broadening. They are in the structure opacity too: at 20,000 K they cool
+  the layers above τ_R = 10⁻³ by up to 1.8% and move the He I 5876 core by
+  2.6%. Lines to the n = 4–6 nd/nf
+  levels are not isolated above Ne ≈ 10¹⁶ cm⁻³, so their profiles are
+  approximate (see `wd_spectra.helium_impact`). He I lines from n ≥ 4 terms
+  (the 3–30 µm Rydberg lines) and 3s ³S–3p ³P (4.3 µm) are not included.
 - **He II lines.** Schöning–Butler tables from SYNSPEC, with a smooth join
   to the analytic Doppler–Holtsmark profiles at high electron density.
   Other members use hydrogenic profiles.
+- **Narrow line cores in the structure.** In the outer layers the He II EUV
+  and He I resonance lines have thermal Doppler cores of about 0.01–0.02 Å.
+  The structure grid samples each core on logarithmic offsets from a tenth of
+  the Doppler width at the coolest layer out to ±5 Å, which recovers the line
+  area to about 1%. A linear 0.2 Å grid had weighted the He II EUV cores by up
+  to 90 times their area, and the 0.5 Å resonance grid had missed most of the
+  He I cores. At 40,000 K, log g = 6 the correction cools τ_R ≲ 10⁻⁵ by up to
+  5%. It moves the spectrum by at most 0.14% (the 5876 core); at 12,000 and
+  20,000 K, log g = 8, by less than 4 × 10⁻⁴.
 
 ## Cool helium
 
@@ -98,9 +141,21 @@ print(run.selection.workflow)  # "dense-db"
 ```
 
 The dense workflow runs in a separate single-threaded process. It uses its
-own output wavelength grid; do not pass `wavelength=`. `compute_db` keeps the
-dilute physics. It raises `DenseHeliumPhotosphereError` for a dense
-photosphere.
+own output wavelength grid; do not pass `wavelength=`. It requires
+`quality="production"`, an integer Teff and the default `mixing_length_alpha`.
+`compute_db` keeps the dilute physics. It raises `DenseHeliumPhotosphereError`
+for a dense photosphere.
+
+The dense recipe is the same at every Teff and log g. It starts from a fresh
+80-layer hydrostatic ML2/diffusion seed, takes at most 80 pseudo-time sweeps
+and then at most 40 full static correction attempts. The structure uses
+8-angle column-mass transfer and a thermal quadrature extended to 10⁸ Å.
+Local table and trace-ion guards stay active; no Teff threshold selects a
+different EOS. The run writes its files under `worker/` in the output
+directory: the atmosphere in `worker/<Teff>/` (`spectrum.txt`,
+`structure.npz`, `metadata.json`, `summary.json`) and the independent audit in
+`worker/audit/<Teff>/qualification.json`. A model that fails the audit is
+kept, and `run.convergence_verified` is `False`.
 
 The dense-helium physics:
 
@@ -115,6 +170,11 @@ The dense-helium physics:
   collision-induced absorption
   ([Kowalski 2014](https://doi.org/10.1051/0004-6361/201424242)). Rayleigh
   scattering with the fluid structure factor. No refraction.
+
+The independent audit of a dense model integrates the cell energy on 8000
+log-spaced wavelengths to 10⁹ Å plus thermal-Doppler-resolving samples around
+every helium line in its opacity. Without those samples the 7200 K surface
+cell of DB 10000/9.0 showed a spurious 0.35% energy defect.
 
 Details are in the
 [dense-db development note](../development/history/dense-db-v6-2026-10-22.md).
@@ -159,8 +219,8 @@ to the dense-fluid photometry of
 
 - LTE and 1D mixing-length convection. Above about 40,000 K, NLTE matters;
   use [DOConfig](DO-DAO.md).
-- The dense-helium treatment is experimental. Its pressure ionization and
-  dense opacities are untested by observations at these densities.
+- The pressure ionization and the dense opacities of the dense-helium
+  treatment are untested by observations at these densities.
 
 See also the general [limitations](../limitations.md).
 

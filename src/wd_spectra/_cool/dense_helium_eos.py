@@ -1,34 +1,40 @@
-"""Explicit REOS + HNC He/He+/He2+/e research experiment, NOT production.
+"""Dense-helium EOS and opacity of the cool DB worker, and its interaction-table builder.
 
-No density or electron floors; no automatic alternative EOS. HNC interactions
-use Young1981 neutral, Bruno2010 atomic-ion and Chang2002 molecular-ion
-potentials, not the precise interaction model of Kowalski2007. The latter's
-thesis electron fit is used as printed. Collective He- ff/refraction and
-in-medium molecular cross sections remain absent. Neutral-dominated bulk
-thermodynamics comes from REOS; trace reaction energy is neglected only
-within the explicit <=0.1% ionization validity guard.
+`MolecularDenseEOS` is the EOS of the dense-helium DB workflow: He-REOS.3 bulk
+thermodynamics with HNC excess chemical potentials for trace He, He+, He2+
+and electrons, and the He2+ bound-free and He.He+ free-free opacity of that
+chemistry. HNC interactions use the Young (1981) neutral, Bruno (2010)
+atomic-ion and Chang (2002) molecular-ion potentials, not the precise
+interaction model of Kowalski (2007); Kowalski's thesis electron fit is used
+as printed. There are no density or electron floors and no alternative EOS.
+Refraction and in-medium molecular cross sections are absent. Trace reaction
+energy is neglected only inside the explicit <=0.1% ionization guard.
+
+`solve` runs the worker: it installs this EOS (`dense_helium_scope`) and the
+discrete transport seed, then calls `dense_db_runner.run`.
+``python -m wd_spectra._cool.dense_helium_eos --build-table --interaction-table
+PATH`` rebuilds the bundled HNC interaction table (see
+``data/runtime/cool-models/README.md``).
 """
 import argparse
-from functools import partial
 import json
 import hashlib
 from pathlib import Path
-import sys
 from contextlib import ExitStack
 from unittest.mock import patch
 import numpy as np
 from wd_spectra import eos, helium_molecular as molecular
 from wd_spectra.constants import BOLTZMANN, HELIUM_MASS, PLANCK, LIGHT_SPEED
 from wd_spectra.dense_eos import read_helium_reos3_table
-from .dense_helium_scope import AtomicDenseEOS, atomic_dense_experiment
+from .dense_helium_scope import AtomicDenseEOS, dense_eos_scope
 from .dense_helium_chemical_equilibrium import ExcessPotentials, solve_solute_chemistry
 from .dense_helium_fluid import (
     RadialGrid,solve_hnc,neutral_pair_ev,ion_pair_ev,electron_insertion_ev,KB_EV,bound_neighbour_count,
 )
 from .chang_helium_potential import molecular_ion_neutral_pair_ev,BOHR_ANGSTROM,HARTREE_EV
-from .helium_dimer_state_sum import calculate_bound_states, DimerBoundStates
+from .helium_dimer_state_sum import calculate_bound_states
 
-PHYSICS=('EXPERIMENTAL REOS3 + HNC He/He+/He2+ + thesis electron insertion; '
+PHYSICS=('REOS3 + HNC He/He+/He2+ + thesis electron insertion; '
          'He+ solute holds its bound He2+ pairs (HNC bound-neighbour split, no explicit-dimer double count); '
          'Stancil bf on bound / ff on free ions, bf below 4200 K with computed He2+ T dependence; '
          'cross sections held below 4200 K; collective He- ff/refraction ABSENT; '
@@ -37,16 +43,8 @@ TABLE_VERSION='molecular-hnc-young1981-bruno2010-chang2002-tail-electron-domain-
 COLD_NODES=10
 # Smooth REOS3 support starts below the coldest interaction-table node (~830 K).
 BULK_MINIMUM_TEMPERATURE=800.
-
-
-def run_coordinates(arguments):
-    """Parse coordinate values before an unknown option can become Teff."""
-    parser=argparse.ArgumentParser(add_help=False)
-    parser.add_argument('temperature',type=int)
-    parser.add_argument('--logg',type=float,default=8.)
-    parser.add_argument('--output-root',type=Path,required=True)
-    parser.add_argument('--n-depth',type=int,default=80)
-    return parser.parse_known_args(arguments)[0]
+# The installed package's parent directory, also in a wheel.
+_PACKAGE_PARENT=Path(__file__).resolve().parents[2]
 
 
 def insertion_tail_corrections(grid,temperature,density):
@@ -228,13 +226,10 @@ class MolecularDenseEOS(AtomicDenseEOS):
     species_count=3
     physics=PHYSICS
     dimer_description='explicit He2+ bound-free and He*He+ free-free; no ideal-equilibrium donor substitution'
-    output_stem='molecular-dense'
 
     def __init__(self,bulk,interaction_path,helium_minus_table=None):
         super().__init__(bulk,interaction_path)
         with np.load(self.path,allow_pickle=False) as table:
-            self.levels=DimerBoundStates(table['bound_energy_ev'].copy(),
-                table['bound_rotational_quantum_number'].copy(),str(table['bound_state_source']))
             bound=table['bound_neighbours'].copy()
         if bound.shape != (len(self.temperature),len(self.density)) or np.any(~np.isfinite(bound)) or np.any(bound < 0):
             raise ValueError('invalid HNC bound-neighbour table')
@@ -359,103 +354,74 @@ def molecular_absorption(wavelength,temperature,chemistry):
     return (bf*chemistry.molecular_ion+ff*chemistry.neutral*chemistry.atomic_ion)*stimulated
 
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
-    parser.add_argument('--interaction-table',type=Path,required=True)
-    parser.add_argument('--build-table',action='store_true')
-    parser.add_argument('--surface-rosseland-depth',type=float,default=1e-8,
-        help='Rosseland depth of the seed surface (upper boundary); default 1e-8')
-    parser.add_argument('--dense-heminus-ff',type=Path,default=None,
-        help='dense-fluid He- free-free factor table (Rogers-Young S(k)); default none')
-    parser.add_argument('--least-squares-merit',action='store_true')
-    parser.add_argument('--exact-dense-materials',action='store_true')
-    parser.add_argument('--exact-convection-tangent',action='store_true')
-    parser.add_argument('--discrete-transport-seed',action='store_true')
-    parser.add_argument('--augmented-convection-proposal',action='store_true')
-    parser.add_argument('--positive-radiative-rates',action='store_true')
-    parser.add_argument('--velocity-scaled-compatibility',action='store_true')
-    args,remaining=parser.parse_known_args()
-    if args.build_table:
-        if remaining:
-            parser.error('table build does not accept atmosphere arguments')
-        return build_table(args.interaction_table)
-    from . import dense_db_runner as runner
+def dense_helium_model(interaction_table,helium_minus_table):
+    """The worker's EOS: PCHIP REOS.3 bulk, HNC interaction table, dense He- ff table."""
     from wd_spectra.models import ModelData
-    from .smooth_reos3 import SmoothREOS3
+    from .reos3_interpolation import SmoothREOS3
     bulk=read_helium_reos3_table(ModelData.default().helium_reos3)
-    model=MolecularDenseEOS(SmoothREOS3(bulk,BULK_MINIMUM_TEMPERATURE,17000.),args.interaction_table,
-                            helium_minus_table=args.dense_heminus_ff)
-    model.exact_dense_materials=args.exact_dense_materials
-    if not 0 < args.surface_rosseland_depth < 1:
-        parser.error('surface Rosseland depth must lie in (0, 1)')
-    model.surface_rosseland_depth=args.surface_rosseland_depth
-    model.positive_radiative_rates=args.positive_radiative_rates
-    model.experiment_options={k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()}
-    from .research_paths import REPOSITORY, source_paths
-    model.source_sha256={str(p):hashlib.sha256((REPOSITORY/p).read_bytes()).hexdigest()
-                         for p in source_paths()}
-    run_args=run_coordinates(remaining)
+    return MolecularDenseEOS(SmoothREOS3(bulk,BULK_MINIMUM_TEMPERATURE,17000.),interaction_table,
+                             helium_minus_table=helium_minus_table)
+
+
+def package_source_paths():
+    """Every Python source file of the installed package, relative to its parent."""
+    return sorted(p.relative_to(_PACKAGE_PARENT)
+                  for p in (_PACKAGE_PARENT/'wd_spectra').rglob('*.py'))
+
+
+def solve(args):
+    """Run one worker atmosphere with the dense-helium EOS installed.
+
+    ``args`` is the worker command line of `dense_db_driver`. The fresh
+    transport seed is first re-solved on the solver's own discrete
+    diffusion/ML2 equations (`discrete_dense_transport_seed`), saved as
+    ``discrete-seed.npz``.
+    """
+    from . import dense_db_runner as runner
+    from wd_spectra import adaptive_structure as adaptive
+    from .discrete_dense_transport_seed import discrete_seed
+    model=dense_helium_model(args.interaction_table,args.dense_heminus_ff)
+    model.source_sha256={str(p):hashlib.sha256((_PACKAGE_PARENT/p).read_bytes()).hexdigest()
+                         for p in package_source_paths()}
+    output=args.output_root/str(args.temperature)
     print(model.physics,flush=True)
-    sys.argv=[sys.argv[0]]+remaining
     with ExitStack() as stack:
-        if args.exact_convection_tangent:
-            if '--stable-transfer' not in remaining:
-                parser.error('exact convection tangent requires the late stable-transfer research scope')
-            from . import stable_transfer as stable
-            from contextlib import contextmanager
-            from .exact_dense_tangent import exact_dense_tangent_experiment
-            original_transfer_scope=stable.stable_transfer_experiment
-            @contextmanager
-            def tangent_scope():
-                with original_transfer_scope(),exact_dense_tangent_experiment(model.bulk):
-                    yield
-            stack.enter_context(patch.object(stable,'stable_transfer_experiment',tangent_scope))
-        if args.velocity_scaled_compatibility and not args.augmented_convection_proposal:
-            parser.error('current compatibility scaling requires the augmented proposal')
-        if args.augmented_convection_proposal:
-            if not args.exact_dense_materials or '--inverse-ml2-step' not in remaining:
-                parser.error('augmented proposal requires exact dense materials and inverse dispatch')
-            from . import inverse_ml2_step as inverse
-            from .augmented_ml2_step import augmented_step
-            stack.enter_context(patch.object(inverse,'inverse_step',
-                partial(augmented_step,velocity_scaled_compatibility=args.velocity_scaled_compatibility)))
-        if args.discrete_transport_seed:
-            from wd_spectra import adaptive_structure as adaptive
-            from .discrete_dense_transport_seed import discrete_seed
-            original_adaptive=adaptive.solve_adaptive_lte_structure
-            def initialize(seed,wavelength,**options):
-                initialized,defect=discrete_seed(seed,runner,options)
-                checkpoint=run_args.output_root/str(run_args.temperature)/'experimental-discrete-seed.npz'
-                if checkpoint.exists():
-                    raise ValueError('refusing to overwrite discrete initializer checkpoint')
-                np.savez_compressed(checkpoint,
-                    experimental_temperature=initialized.temperature,
-                    experimental_pressure=initialized.gas_pressure,
-                    experimental_density=initialized.mass_density,
-                    experimental_column_mass=initialized.column_mass,
-                    experimental_tau=initialized.rosseland_optical_depth,
-                    experimental_diffusion_ml2_defect=defect,
-                    experimental_physics=model.physics,
-                    interaction_table_sha256=model.sha256)
-                options['metadata']={**options.get('metadata',{}),
-                    'experimental_discrete_transport_seed':True,
-                    'experimental_seed_diffusion_ml2_defect':defect}
-                return original_adaptive(initialized,wavelength,**options)
-            stack.enter_context(patch.object(adaptive,'solve_adaptive_lte_structure',initialize))
-        if args.exact_dense_materials:
-            if '--nonlinear-materials' not in remaining:
-                parser.error('--exact-dense-materials requires --nonlinear-materials')
-            from . import convective_materials as consistency
-            from .dense_helium_materials import DenseExactMaterials
-            stack.enter_context(patch.object(consistency,'TabulatedMaterials',
-                partial(DenseExactMaterials,bulk=model.bulk)))
-        stack.enter_context(atomic_dense_experiment(runner,model,least_squares_merit=args.least_squares_merit,
-                                 opacity_factory=model.opacity_factory))
-        runner.main()
-    path=run_args.output_root/str(run_args.temperature)/'summary.json'
+        original_adaptive=adaptive.solve_adaptive_lte_structure
+        def initialize(seed,wavelength,**options):
+            initialized,defect=discrete_seed(seed,runner,options)
+            checkpoint=output/'discrete-seed.npz'
+            if checkpoint.exists():
+                raise ValueError('refusing to overwrite discrete initializer checkpoint')
+            np.savez_compressed(checkpoint,
+                temperature=initialized.temperature,
+                pressure=initialized.gas_pressure,
+                density=initialized.mass_density,
+                column_mass=initialized.column_mass,
+                tau=initialized.rosseland_optical_depth,
+                diffusion_ml2_defect=defect,
+                physics=model.physics,
+                interaction_table_sha256=model.sha256)
+            options['metadata']={**options.get('metadata',{}),
+                'discrete_transport_seed':True,
+                'seed_diffusion_ml2_defect':defect}
+            return original_adaptive(initialized,wavelength,**options)
+        stack.enter_context(patch.object(adaptive,'solve_adaptive_lte_structure',initialize))
+        stack.enter_context(dense_eos_scope(runner,model,opacity_factory=model.opacity_factory))
+        runner.run(args,model)
+    path=output/'summary.json'
     summary=json.loads(path.read_text())
     summary.update(physics=model.physics,validated_full_physics=False,interaction_table_sha256=model.sha256)
     path.write_text(json.dumps(summary,indent=2)+'\n')
+
+
+def main():
+    parser=argparse.ArgumentParser(description='Build the HNC interaction table of the dense-helium EOS.',
+                                   allow_abbrev=False)
+    parser.add_argument('--build-table',action='store_true',required=True)
+    parser.add_argument('--interaction-table',type=Path,required=True,
+        help='new table file; an existing file is never overwritten')
+    args=parser.parse_args()
+    build_table(args.interaction_table)
 
 
 if __name__ == '__main__':

@@ -64,6 +64,9 @@ from .spectrum import planck_lambda_angstrom
 FloatArray = NDArray[np.float64]
 IterationCallback = Callable[[int, Atmosphere, Mapping[str, object]], None]
 _SCATTERING_SOURCE_NEGATIVE_RELATIVE_TOLERANCE = 1.0e-8
+# Pseudo-time thermal sweeps before local-energy completion. They only
+# initialize that Newton solve and never certify equilibrium.
+_MAXIMUM_THERMAL_CONDITIONING_SWEEPS = 40
 
 
 def _positive_interface_values(values: FloatArray) -> FloatArray:
@@ -142,32 +145,6 @@ def _clip_roundoff_negative_scattering_source(
     return candidate, clipped_count, maximum_negative_relative
 
 
-def _cap_overcarrying_ml2_gradient(
-    gradient: FloatArray,
-    transport: Mapping[str, FloatArray],
-    target_flux: float,
-) -> FloatArray:
-    """Propose gradients with at most one stellar flux for frozen local ML2.
-
-    Only overcarrying cells change. Updated temperatures/material properties
-    must subsequently be re-evaluated; this never caps or replaces a flux.
-    """
-    overcarrying = np.asarray(transport["convective_flux"]) > target_flux
-    overcarrying[0] = False
-    candidate = np.asarray(gradient, dtype=np.float64).copy()
-    if np.any(overcarrying):
-        element = np.cbrt(
-            target_flux / transport["ml2_flux_coefficient"][overcarrying]
-        )
-        cap = (
-            transport["adiabatic_gradient"][overcarrying]
-            + transport["ml2_radiative_loss"][overcarrying] * element
-            + element**2
-        )
-        candidate[overcarrying] = np.minimum(candidate[overcarrying], cap)
-    return candidate
-
-
 def _thermal_boundary_absorption_escape_bound(
     wavelength: FloatArray,
     column_mass: FloatArray,
@@ -196,8 +173,15 @@ def _thermal_boundary_absorption_escape_bound(
     )
 
 
-class _PreconditionerFluxHandoff:
-    """Caller-scoped progress policy; never an equilibrium certificate."""
+class _BalancedFluxHandoff:
+    """End a solver phase once flux is balanced but local energy is not.
+
+    The callback records genuine accepted Newton updates. ``handoff`` returns
+    True after two consecutive such updates whose actual total flux and phase
+    residual are within tolerance while the cell energy balance is not. The
+    caller then moves to its local-energy phase. This is a progress policy for
+    one phase, never an equilibrium certificate.
+    """
 
     def __init__(
         self,
@@ -264,7 +248,7 @@ class _PreconditionerFluxHandoff:
         observation = self.pending_observation
         self.pending_observation = None
         if not np.array_equal(self.previous_state, current):
-            raise ValueError("preconditioner handoff anchor differs from accepted callback")
+            raise ValueError("flux-balance handoff anchor differs from accepted callback")
         flux = float(
             np.max(
                 np.abs(
@@ -313,6 +297,22 @@ class _PreconditionerFluxHandoff:
         }
 
 
+def _merged_onset_metadata(enabled, builders):
+    records = [builder.metadata() for builder in builders]
+    return dict(
+        enabled=bool(enabled),
+        energy_solves=len(records),
+        proposals=sum(r["proposals"] for r in records),
+        after_rejected_direction=sum(r["after_rejected_direction"] for r in records),
+        after_backtracked_step=sum(r["after_backtracked_step"] for r in records),
+        inner_failures=sum(r["inner_failures"] for r in records),
+        failures_outside_flux_balance=sum(
+            r["failures_outside_flux_balance"] for r in records
+        ),
+        last_records=tuple(record for r in records for record in r["records"])[-8:],
+    )
+
+
 def solve_adaptive_lte_structure(
     seed: Atmosphere,
     wavelength: FloatArray,
@@ -329,9 +329,6 @@ def solve_adaptive_lte_structure(
     n_angle: int,
     initial_temperature_was_supplied: bool,
     resume_supplied_structure_in_formal_flux_phase: bool | None = None,
-    temperature_normalization_anchor_rosseland_depth: float | None = None,
-    maximum_formal_flux_rosseland_depth: float | None = None,
-    formal_flux_taper_start_rosseland_depth: float | None = None,
     project_initial_convective_gradient: bool = True,
     initial_convective_gradient_projection_mode: Literal[
         "interface-transport", "unstable-node-gradient"
@@ -339,16 +336,14 @@ def solve_adaptive_lte_structure(
     use_convective_gradient_preconditioner: bool = True,
     maximum_convective_preconditioner_iterations: int | None = None,
     preconditioner_stationary_completion_iterations: int | None = 2,
-    use_preconditioner_flux_handoff: bool = True,
     use_completion_flux_handoff: bool = False,
     maximum_formal_flux_continuations: int = 2,
     use_adiabatic_asymptotic_conditioning: bool = False,
     use_initial_bolometric_rescaling: bool = True,
-    use_convective_trial_correction: bool = False,
+    use_ml2_onset_proposals: bool = False,
     compute_local_energy_response: bool = False,
     reuse_material_probe_rosseland: bool = False,
     enforce_local_energy_balance: bool = False,
-    energy_thermal_sweeps: int = 40,
     use_precision_polish: bool = True,
     transfer_discretization: Literal[
         "optical-depth", "column-mass"
@@ -361,26 +356,22 @@ def solve_adaptive_lte_structure(
 ) -> Atmosphere:
     """Solve one LTE atmosphere with adaptive Newton/ML2 transport.
 
-    The nonlinear variables are one normalization value of ``ln(T)`` and one
-    ``dln(T)/dln(P)`` value per interface.  The normalization is at the
-    surface by default.  A composition module may instead anchor it at a
-    specified Rosseland depth when an optically thin surface must not be
-    driven by the homologous/global part of an initial Newton step.  In
-    convective cells a local ML2 gradient equation first preconditions the
-    nearly adiabatic structure; a second phase then imposes the conservative
-    formal-transfer total flux at every interface.  Composition enters only
-    through the callbacks. ``initial_temperature_was_supplied`` records seed
-    provenance; the separate resume option decides whether that seed is an
-    exact checkpoint that may bypass conditioning. The projection mode and
-    stationary-completion setting preserve validated composition-specific
-    initialization policies without duplicating the nonlinear solver.
-    ``use_preconditioner_flux_handoff`` (enabled by default) is a progress
-    policy for the first convective-gradient preconditioner. With
-    local energy enforcement enabled, two genuine accepted Newton updates
-    with balanced actual flux and provisional residual but unresolved local
-    energy end that phase as unconverged. Formal and energy completion plus
-    all original final qualification gates remain authoritative. A requested
-    policy is unused without that preconditioner or local energy enforcement.
+    The nonlinear variables are the surface value of ``ln(T)`` and one
+    ``dln(T)/dln(P)`` value per interface.  In convective cells a local ML2
+    gradient equation first preconditions the nearly adiabatic structure; a
+    second phase then imposes the conservative formal-transfer total flux at
+    every interface.  Composition enters only through the callbacks.
+    ``initial_temperature_was_supplied`` records seed provenance; the
+    separate resume option decides whether that seed is an exact checkpoint
+    that may bypass conditioning. The projection mode and
+    stationary-completion setting select composition-specific initialization
+    policies without duplicating the nonlinear solver.
+    When local energy enforcement is enabled, the convective-gradient
+    preconditioner ends as unconverged after two genuine accepted Newton
+    updates with balanced actual flux and provisional residual but unresolved
+    local energy (``convective_preconditioner_flux_handoff`` in the
+    metadata). Formal and energy completion plus all final qualification gates
+    remain authoritative.
     ``use_completion_flux_handoff`` (off by default) applies the same
     progress policy to the formal-radiative-flux completion when local
     energy completion follows: two genuine accepted Newton updates with
@@ -388,17 +379,22 @@ def solve_adaptive_lte_structure(
     instead of spending iterations on temperature stationarity in optically
     thin layers that only the energy equations constrain. It never certifies
     equilibrium; the energy phases and all final gates remain authoritative.
-    ``use_convective_trial_correction`` is an experimental, disabled-by-default
-    repair of overcarrying ML2 trial gradients. It does not cap evaluated
-    fluxes or bypass any acceptance or final physical convergence tests.
+    ``use_ml2_onset_proposals`` lets the local-energy completion solves
+    replace a Newton direction, after the solver has measured that its
+    linear model failed at the anchor, by a proposal that keeps the ML2
+    convective onset nonlinear (see :mod:`wd_spectra._ml2_onset_proposal`).
+    Such proposals never certify stationarity; residuals, tolerances and
+    acceptance tests are unchanged.
     ``compute_local_energy_response`` adds a direct thermal-energy tangent
-    to the evaluation payload for explicitly requested research formulations.
-    It is off by default and does not change the residual equations.
+    to the evaluation payload, which the dense-helium solvers in
+    :mod:`wd_spectra._cool` use. It is off by default and does not change the
+    residual equations.
     ``reuse_material_probe_rosseland`` retains each centered material probe's
     Rosseland vector while its opacity is still cached by the composition
     callback. This avoids rebuilding its opacity for the convection response.
-    Only depth-sized vectors are retained within the current linearization;
-    the default preserves the callback order of composition-owned adapters.
+    Only depth-sized vectors are retained within the current linearization.
+    It is off by default, which keeps the callback order that
+    composition-owned adapters expect.
     ``enforce_local_energy_balance`` imposes flux and local energy from the
     first step when convection is disabled. Convective starts add a completion
     phase when the original formal-flux solution fails cell-local energy or
@@ -407,14 +403,15 @@ def solve_adaptive_lte_structure(
     then an unpenalized Newton solve imposes both flux and direct cell energy.
     Positive equation weights are frozen within each linearization, never the
     physical material/transfer response. Final certification uses fresh actual
-    flux, local energy and the unrestricted correction. ``energy_thermal_sweeps``
-    bounds initialization work; it cannot certify equilibrium. Nodal log-T
-    coordinates are used by default for this phase, independently of Teff.
+    flux, local energy and the unrestricted correction. At most
+    ``_MAXIMUM_THERMAL_CONDITIONING_SWEEPS`` thermal sweeps bound the
+    initialization work; they cannot certify equilibrium. This phase uses
+    nodal log-T coordinates, independently of Teff.
     ``use_precision_polish`` completes an already flux-balanced
     warm start with cancellation-resistant transfer arithmetic and an
     unpenalized Newton tangent when its last temperature step is oversized.
-    All physical and step checks remain active. The initial conditioning
-    trajectory is unchanged; this option is not a temperature/composition split.
+    All physical and step checks remain active. It does not affect the initial
+    conditioning trajectory and is not a temperature/composition split.
     ``early_lower_boundary_escape_limit`` stops the calculation after its first
     phase with ``LowerBoundaryTooShallow`` when the lower-boundary absorption
     escape bound already exceeds this limit, so the caller can deepen the mesh
@@ -423,13 +420,14 @@ def solve_adaptive_lte_structure(
     mass control volumes for the field, independent source check, tangent,
     and local energy balance together. It changes no material physics and
     never switches during an iteration. Spectrum synthesis must use the same
-    discretization. The established optical-depth default is unchanged.
+    discretization. The default is optical-depth transfer.
     ``column_mass_radiation_backend`` and ``ml2_coefficient_function`` are
     explicit composition-owned physics injection points.  They let a DQ
     calculation supply refractive transfer and its corresponding grey ML2
     closure without replacing module globals.  The backend is valid only for
-    column-mass transfer; omitting both arguments preserves the established
-    operators exactly.
+    column-mass transfer; omitting both arguments uses the column-mass
+    Feautrier operators of :mod:`wd_spectra._mass_feautrier` and the local ML2
+    coefficients of :mod:`wd_spectra.convection`.
     """
 
     if transfer_discretization not in ("optical-depth", "column-mass"):
@@ -450,18 +448,10 @@ def solve_adaptive_lte_structure(
         raise ValueError("ml2 coefficient function must be callable")
     if not isinstance(use_completion_flux_handoff, bool):
         raise TypeError("use_completion_flux_handoff must be a boolean")
-    if not isinstance(use_preconditioner_flux_handoff, bool):
-        raise ValueError("preconditioner flux-handoff flag must be boolean")
     if not isinstance(enforce_local_energy_balance, bool):
         raise ValueError("local energy enforcement flag must be boolean")
     if not isinstance(reuse_material_probe_rosseland, bool):
         raise ValueError("material-probe Rosseland reuse flag must be boolean")
-    if (
-        isinstance(energy_thermal_sweeps, bool)
-        or not isinstance(energy_thermal_sweeps, int)
-        or energy_thermal_sweeps < 0
-    ):
-        raise ValueError("energy thermal sweeps must be a nonnegative integer")
     if mass_transfer:
         if column_mass_radiation_backend is None:
             from ._mass_feautrier import (
@@ -491,35 +481,6 @@ def solve_adaptive_lte_structure(
         log_pressure_step <= 0.0
     ):
         raise ValueError("seed pressure must be finite and increase inward")
-    if temperature_normalization_anchor_rosseland_depth is not None and (
-        not np.isfinite(temperature_normalization_anchor_rosseland_depth)
-        or temperature_normalization_anchor_rosseland_depth <= 0.0
-    ):
-        raise ValueError(
-            "temperature normalization anchor depth must be positive or None"
-        )
-    if maximum_formal_flux_rosseland_depth is not None and (
-        not np.isfinite(maximum_formal_flux_rosseland_depth)
-        or maximum_formal_flux_rosseland_depth <= 0.0
-    ):
-        raise ValueError(
-            "maximum formal-flux Rosseland depth must be positive or None"
-        )
-    if formal_flux_taper_start_rosseland_depth is not None:
-        if maximum_formal_flux_rosseland_depth is None:
-            raise ValueError(
-                "a formal-flux taper requires a maximum formal-flux depth"
-            )
-        if (
-            not np.isfinite(formal_flux_taper_start_rosseland_depth)
-            or formal_flux_taper_start_rosseland_depth <= 0.0
-            or formal_flux_taper_start_rosseland_depth
-            >= maximum_formal_flux_rosseland_depth
-        ):
-            raise ValueError(
-                "formal-flux taper start must be positive and shallower than "
-                "the maximum formal-flux depth"
-            )
     if maximum_formal_flux_continuations < 0:
         raise ValueError(
             "maximum formal-flux continuations must be non-negative"
@@ -530,8 +491,8 @@ def solve_adaptive_lte_structure(
         )
     if not isinstance(use_initial_bolometric_rescaling, bool):
         raise ValueError("initial bolometric rescaling flag must be boolean")
-    if not isinstance(use_convective_trial_correction, bool):
-        raise ValueError("convective trial correction flag must be boolean")
+    if not isinstance(use_ml2_onset_proposals, bool):
+        raise ValueError("ML2 onset proposal flag must be boolean")
     if not isinstance(compute_local_energy_response, bool):
         raise ValueError("local energy response flag must be boolean")
     if not isinstance(use_precision_polish, bool):
@@ -607,17 +568,6 @@ def solve_adaptive_lte_structure(
         # finally obey.  Fresh gray/continuum seeds still receive the local
         # convective preconditioner below.
         use_convective_gradient_preconditioner = False
-    normalization_anchor_index = 0
-    if temperature_normalization_anchor_rosseland_depth is not None:
-        at_or_below_anchor = np.flatnonzero(
-            seed.rosseland_optical_depth
-            >= temperature_normalization_anchor_rosseland_depth
-        )
-        normalization_anchor_index = int(
-            at_or_below_anchor[0]
-            if at_or_below_anchor.size
-            else seed.n_depth - 1
-        )
 
     interface_gradient_operator = np.zeros(
         (seed.n_depth, seed.n_depth), dtype=np.float64
@@ -637,14 +587,6 @@ def solve_adaptive_lte_structure(
         enforce_local_energy_balance
         and not use_convective_gradient_preconditioner
     )
-    # A deep ML2-gradient residual is useful only as a nonlinear conditioner.
-    # Keep it as a separate switch from ``use_physical_flux_residual`` so the
-    # final phase can restore the exact discretized total-flux equation at
-    # every interface.  In particular, a diffusion-based desired gradient is
-    # not algebraically identical to a finite-grid formal-transfer flux at
-    # large optical depth, even though the two approach the same continuum
-    # limit.
-    use_deep_gradient_conditioner = False
     precision_polish_active = False
     solver_phase = (
         "convective-gradient-preconditioner"
@@ -940,9 +882,7 @@ def solve_adaptive_lte_structure(
         # convection closure; only the hotter tangent state and exact response
         # remain to be built.
         energy_equations_active = bool(
-            energy_completion_active
-            and use_physical_flux_residual
-            and not use_deep_gradient_conditioner
+            energy_completion_active and use_physical_flux_residual
         )
         stable_arithmetic_active = bool(
             precision_polish_active or energy_equations_active
@@ -1175,35 +1115,7 @@ def solve_adaptive_lte_structure(
             if not use_physical_flux_residual:
                 physical_flux_weight[gradient_preconditioned] = 0.0
             else:
-                if (
-                    not use_deep_gradient_conditioner
-                    or maximum_formal_flux_rosseland_depth is None
-                ):
-                    gradient_preconditioned[:] = False
-                elif formal_flux_taper_start_rosseland_depth is not None:
-                    candidate = gradient_preconditioned.copy()
-                    physical_flux_weight[candidate] = np.clip(
-                        np.log(
-                            maximum_formal_flux_rosseland_depth
-                            / np.maximum(
-                                seed.rosseland_optical_depth[candidate],
-                                np.finfo(np.float64).tiny,
-                            )
-                        )
-                        / np.log(
-                            maximum_formal_flux_rosseland_depth
-                            / formal_flux_taper_start_rosseland_depth
-                        ),
-                        0.0,
-                        1.0,
-                    )
-                    gradient_preconditioned &= physical_flux_weight < 1.0
-                else:
-                    gradient_preconditioned &= (
-                        seed.rosseland_optical_depth
-                        > maximum_formal_flux_rosseland_depth
-                    )
-                    physical_flux_weight[gradient_preconditioned] = 0.0
+                gradient_preconditioned[:] = False
             gradient_preconditioned |= asymptotic
             physical_flux_weight[asymptotic] = 0.0
             gradient_preconditioned[0] = False
@@ -1219,12 +1131,7 @@ def solve_adaptive_lte_structure(
             )
 
         local_energy_active = bool(
-            compute_local_energy_response
-            or (
-                energy_completion_active
-                and use_physical_flux_residual
-                and not use_deep_gradient_conditioner
-            )
+            compute_local_energy_response or energy_equations_active
         )
         jacobian = None
         if need_jacobian:
@@ -1277,9 +1184,9 @@ def solve_adaptive_lte_structure(
             centered_material_response = opposite_probe is not None
             if centered_material_response:
                 # Local heating rows can cancel leading contributions that
-                # are harmless in a flux-only tangent. Use centered material
-                # differences for the experimental direct-energy response;
-                # retain the established default tangent unchanged.
+                # are harmless in a flux-only tangent. The direct-energy
+                # response therefore uses centered material differences; the
+                # flux-only tangent keeps one-sided differences.
                 colder_temperature = current_temperature * np.exp(
                     -logarithmic_step
                 )
@@ -1459,19 +1366,6 @@ def solve_adaptive_lte_structure(
                     * gradient_jacobian
                 )
 
-        physical_flux_monitored = np.ones(seed.n_depth, dtype=bool)
-        if (
-            use_deep_gradient_conditioner
-            and maximum_formal_flux_rosseland_depth is not None
-        ):
-            if formal_flux_taper_start_rosseland_depth is None:
-                physical_flux_monitored = (
-                    seed.rosseland_optical_depth
-                    <= maximum_formal_flux_rosseland_depth
-                )
-            else:
-                physical_flux_monitored = physical_flux_weight >= 0.5
-
         payload: dict[str, object] = {
             "atmosphere": current,
             "lower_boundary_absorption_escape_bound": (
@@ -1489,7 +1383,6 @@ def solve_adaptive_lte_structure(
             "total_flux_interface": total_flux_interface,
             "convection_transport": transport,
             "temperature_gradient": temperature_gradient,
-            "physical_flux_monitored": physical_flux_monitored,
             "physical_flux_residual_weight": physical_flux_weight,
             "scattering_source_iterations": 1,
             "scattering_source_maximum_relative_residual": float(
@@ -1592,11 +1485,7 @@ def solve_adaptive_lte_structure(
             payload["cell_energy_scale_log_temperature_jacobian"] = (
                 cell_scale_jacobian
             )
-        if (
-            energy_completion_active
-            and use_physical_flux_residual
-            and not use_deep_gradient_conditioner
-        ):
+        if energy_equations_active:
             # An invertible combination of constant-flux and directly
             # evaluated cell-heating equations. No Teff/convection mask and
             # no subtraction of nearly identical flux-Jacobian rows.
@@ -1677,16 +1566,12 @@ def solve_adaptive_lte_structure(
     )
     log_temperature_from_state[:, 0] = 1.0
     for interface in range(1, seed.n_depth):
-        pressure_step = log_pressure_step[interface - 1]
-        if interface <= normalization_anchor_index:
-            log_temperature_from_state[:interface, interface] = -pressure_step
-        else:
-            log_temperature_from_state[interface:, interface] = pressure_step
+        log_temperature_from_state[interface:, interface] = log_pressure_step[
+            interface - 1
+        ]
 
     nodal_coordinates = bool(
-        energy_completion_active
-        and use_physical_flux_residual
-        and not use_deep_gradient_conditioner
+        energy_completion_active and use_physical_flux_residual
     )
     identity_temperature_map = np.eye(seed.n_depth)
 
@@ -1701,7 +1586,7 @@ def solve_adaptive_lte_structure(
         if nodal_coordinates:
             return np.asarray(log_temperature).copy()
         state = np.empty_like(log_temperature)
-        state[0] = log_temperature[normalization_anchor_index]
+        state[0] = log_temperature[0]
         state[1:] = np.diff(log_temperature) / log_pressure_step
         return state
 
@@ -1717,8 +1602,9 @@ def solve_adaptive_lte_structure(
             jacobian = jacobian @ temperature_map()
             if "radiative_flux_log_temperature_jacobian" in payload:
                 payload = dict(payload)
-                # Expose existing tangents to isolated auxiliary-variable
-                # experiments without extra matrix products on the default path.
+                # Expose the state map with the tangents for callers that
+                # build their own equations from them (frozen energy weights,
+                # thermal conditioning, ML2 onset proposals).
                 payload["log_temperature_from_state"] = temperature_map()
                 payload["interface_gradient_operator"] = (
                     interface_gradient_operator
@@ -1738,7 +1624,6 @@ def solve_adaptive_lte_structure(
             payload["convective_flux_interface"], dtype=np.float64
         )
         flux_residual = total / target_flux - 1.0
-        monitored = np.asarray(payload["physical_flux_monitored"], dtype=bool)
         maximum_depth = int(np.argmax(np.abs(flux_residual)))
         transport = payload["convection_transport"]
         desired_gradient = (
@@ -1765,14 +1650,8 @@ def solve_adaptive_lte_structure(
                 "flux_ratio": float(total[0] / target_flux),
                 "maximum_log_temperature_correction": record.maximum_step,
                 "maximum_flux_residual_depth_index": maximum_depth,
-                # Retain the historical key; it has always located the flux
-                # residual, not the largest temperature correction.
-                "maximum_correction_depth_index": maximum_depth,
                 "maximum_total_flux_residual": float(
                     np.max(np.abs(flux_residual))
-                ),
-                "maximum_formal_region_total_flux_residual": float(
-                    np.max(np.abs(flux_residual[monitored]))
                 ),
                 "maximum_all_depth_total_flux_residual": float(
                     np.max(np.abs(flux_residual))
@@ -1829,7 +1708,7 @@ def solve_adaptive_lte_structure(
         return bool(np.max(np.abs(total / target_flux - 1.0)) < flux_tolerance)
 
     def phase_converged(state, evaluation, maximum_step) -> bool:
-        if not use_physical_flux_residual or use_deep_gradient_conditioner:
+        if not use_physical_flux_residual:
             return True
         return bool(
             physical_flux_converged(state, evaluation, maximum_step)
@@ -1856,7 +1735,6 @@ def solve_adaptive_lte_structure(
             enforce_local_energy_balance
             and not energy_completion_active
             and use_physical_flux_residual
-            and not use_deep_gradient_conditioner
             and physical_flux_converged(state, evaluation, 0.0)
             and np.max(
                 np.abs(
@@ -1894,12 +1772,11 @@ def solve_adaptive_lte_structure(
             initial_convective_gradient_projection_mode
             == "unstable-node-gradient"
         ):
-            # The original DA cold-start construction evaluated the ML2
-            # proposal on depth nodes and changed only gradients that were
-            # already Schwarzschild-unstable.  Keep that validated seed
-            # policy as a composition option while the nonlinear equations,
-            # transfer response, continuation, and convergence checks remain
-            # owned by this shared driver.
+            # Evaluate the ML2 proposal on depth nodes and change only
+            # gradients that are already Schwarzschild-unstable (the DA
+            # cold-start seed policy).  The nonlinear equations, transfer
+            # response, continuation, and convergence checks are the same
+            # as for the interface-transport projection.
             initial_gradient = np.gradient(
                 initial_log_temperature, log_pressure, edge_order=2
             )
@@ -2089,37 +1966,8 @@ def solve_adaptive_lte_structure(
         # bounded conditioner used for a fresh atmosphere automatically.
         use_convective_gradient_preconditioner = True
         use_physical_flux_residual = False
-        use_deep_gradient_conditioner = False
         solver_phase = "convective-gradient-preconditioner"
         restart_reconditioned_after_bolometric_rescaling = True
-
-    convective_trial_correction_count = 0
-
-    def correct_convective_trial(old_state, proposed_state):
-        nonlocal convective_trial_correction_count
-        log_temperature = temperature_map() @ proposed_state
-        current = with_temperature(np.exp(log_temperature))
-        gradient = interface_gradient_operator @ log_temperature
-        transport = convection_transport(current, gradient)
-        if transport is None:
-            return proposed_state
-        corrected = _cap_overcarrying_ml2_gradient(
-            gradient, transport, target_flux
-        )
-        if np.array_equal(corrected, gradient):
-            return proposed_state
-        # Preserve the normalization degree of freedom. Changing the actual
-        # gradient variables changes T consistently at all affected depths.
-        result = proposed_state.copy()
-        if nodal_coordinates:
-            gradient_state = np.r_[
-                log_temperature[normalization_anchor_index], corrected[1:]
-            ]
-            result = log_temperature_from_state @ gradient_state
-        else:
-            result[1:] = corrected[1:]
-        convective_trial_correction_count += 1
-        return result
 
     nonlinear_options = dict(
         maximum_iterations=max_iterations,
@@ -2138,6 +1986,32 @@ def solve_adaptive_lte_structure(
             np.max(np.abs(temperature_map() @ (new_state - old_state)))
         ),
     )
+    # The certificate measures stationarity only from a trust radius of at
+    # least temperature_tolerance, so the energy solves measure there before
+    # stopping. A tolerance above the maximum radius can never be measured;
+    # those solves keep the plain accepted-step stop.
+    measure_stationarity = bool(
+        temperature_tolerance <= nonlinear_options["maximum_trust_radius"]
+    )
+    onset_proposal_builders = []
+
+    def energy_direction_options(callback):
+        """Step builder (and observing callback) for a local-energy solve."""
+        from ._thermal_conditioning import equilibrated_direction
+
+        def newton_direction(state, ev, jac, radius):
+            return equilibrated_direction(jac, ev.residual)
+
+        if not use_ml2_onset_proposals or mixing_length_alpha is None:
+            return dict(step_builder=newton_direction)
+        from ._ml2_onset_proposal import OnsetProposalBuilder
+
+        builder = OnsetProposalBuilder(
+            newton_direction, flux_tolerance=flux_tolerance
+        )
+        onset_proposal_builders.append(builder)
+        return dict(step_builder=builder, callback=builder.observe(callback))
+
     nonlinear_evaluator = evaluate_state
     if energy_completion_active:
         from ._thermal_conditioning import (
@@ -2152,30 +2026,26 @@ def solve_adaptive_lte_structure(
         nonlinear_options.update(
             allow_initial_convergence=False,
             require_unrestricted_step=True,
+            require_measured_stationarity=measure_stationarity,
             linear_regularization=0.0,
             jacobian_refresh_interval=1,
             # Frozen row weights are renewed with each tangent. Secants
             # between differently weighted residuals cannot update that J.
             broyden_updates=False,
-            step_builder=lambda state, ev, jac, radius: equilibrated_direction(
-                jac, ev.residual
-            ),
+            **energy_direction_options(report_iteration),
         )
         nonlinear_evaluator = frozen_energy_evaluator(evaluate_state)
-    if use_convective_trial_correction and mixing_length_alpha is not None:
-        nonlinear_options["trial_projector"] = correct_convective_trial
     initial_options = dict(nonlinear_options)
     initial_state = state_from_log_temperature(initial_log_temperature)
-    preconditioner_handoff: _PreconditionerFluxHandoff | None = None
+    # The flux-balance handoff ends the convective-gradient preconditioner
+    # early when local energy enforcement follows it.
+    preconditioner_handoff: _BalancedFluxHandoff | None = None
     handoff_inactive_reason = None
-    if not use_preconditioner_flux_handoff:
-        handoff_inactive_reason = "not-requested"
-    elif not use_convective_gradient_preconditioner:
+    if not use_convective_gradient_preconditioner:
         handoff_inactive_reason = "no-gradient-preconditioner"
     elif not enforce_local_energy_balance:
         handoff_inactive_reason = "local-energy-enforcement-disabled"
     handoff_metadata: dict[str, object] = {
-        "requested": use_preconditioner_flux_handoff,
         "used": False,
         "triggered": False,
         "phase": "convective-gradient-preconditioner",
@@ -2197,10 +2067,10 @@ def solve_adaptive_lte_structure(
         initial_options["stationary_completion_iterations"] = (
             preconditioner_stationary_completion_iterations
         )
-        if use_preconditioner_flux_handoff and enforce_local_energy_balance:
+        if enforce_local_energy_balance:
             if initial_options.get("accepted_state_handoff") is not None:
                 raise ValueError("preconditioner already has an accepted-state handoff")
-            preconditioner_handoff = _PreconditionerFluxHandoff(
+            preconditioner_handoff = _BalancedFluxHandoff(
                 initial_state, target_flux, flux_tolerance,
                 initial_options.get("callback"),
             )
@@ -2237,7 +2107,6 @@ def solve_adaptive_lte_structure(
     preconditioner_iterations = (
         result.iterations if use_convective_gradient_preconditioner else 0
     )
-    conditioned_transport_iterations = 0
     formal_flux_continuations = 0
     if (
         use_convective_gradient_preconditioner
@@ -2248,47 +2117,11 @@ def solve_adaptive_lte_structure(
         # tolerance.  Always enter the exact formal-flux phase at least once;
         # its physical equations supply the authoritative convergence status.
         # A large last conditioning step must not become a fictitious zero
-        # correction merely because a new solver segment starts.
+        # correction merely because a new solver segment starts.  The final
+        # equations are the conservative formal-transfer radiative flux plus
+        # the ML2 convective flux at every interface.
         use_physical_flux_residual = True
         solver_iteration_offset = preconditioner_iterations
-        if (
-            maximum_formal_flux_rosseland_depth is not None
-            and not physical_flux_converged(
-                result.state, result.evaluation, 0.0
-            )
-        ):
-            # First impose the exact transfer flux through the radiative
-            # surface and transition layers while retaining the local ML2
-            # equation in the optically thick convective interior. This is
-            # another bounded warm start: its diffusion-based deep residual
-            # is not used to declare physical convergence.
-            use_deep_gradient_conditioner = True
-            solver_phase = "conditioned-transport-warm-start"
-            conditioned_options = dict(nonlinear_options)
-            conditioned_options["maximum_iterations"] = min(
-                max_iterations, max(12, min(30, seed.n_depth))
-            )
-            conditioned_options["stationary_completion_iterations"] = 2
-            result = solve_trust_region_newton(
-                np.asarray(result.state, dtype=np.float64).copy(),
-                evaluate_state,
-                **conditioned_options,
-            )
-            nonlinear_solver_segments.append(
-                {
-                    "phase": solver_phase,
-                    **nonlinear_result_metadata(result),
-                }
-            )
-            conditioned_transport_iterations = result.iterations
-            solver_iteration_offset += result.iterations
-
-        # The converged equations are always the conservative formal-transfer
-        # radiative flux plus the ML2 convective flux at every interface.
-        # Explicitly turn off the deep residual replacement before the final
-        # solve; otherwise a stationary diffusion warm start can masquerade
-        # as a failed physical completion on a finite depth grid.
-        use_deep_gradient_conditioner = False
         solver_phase = "formal-radiative-flux-completion"
         completion_state = np.asarray(result.state, dtype=np.float64).copy()
         if energy_completion_active:
@@ -2317,7 +2150,7 @@ def solve_adaptive_lte_structure(
             and not energy_completion_active
             and completion_options.get("accepted_state_handoff") is None
         ):
-            completion_handoff = _PreconditionerFluxHandoff(
+            completion_handoff = _BalancedFluxHandoff(
                 completion_state, target_flux, flux_tolerance,
                 completion_options.get("callback"),
             )
@@ -2342,19 +2175,14 @@ def solve_adaptive_lte_structure(
     # tangent and trust state from the last accepted atmosphere is a general
     # Newton restart within this calculation; no external atmosphere or
     # neighboring stellar model is involved. Apply it to every physical-flux
-    # solve, including a composition-matched checkpoint that correctly
-    # bypassed the provisional convective-gradient phase above.  Previously
-    # that direct-resume path accidentally bypassed continuation as well.
+    # solve, including a composition-matched checkpoint that bypassed the
+    # provisional convective-gradient phase above.
     # Keep the number bounded so a genuinely inconsistent physical closure
     # still returns as unconverged rather than looping indefinitely.
     # Energy solves rebuild an exact tangent on every step. Repeating that
     # solve cannot repair stale Broyden history; return an unresolved grid to
     # its composition driver instead of restarting the same stalled system.
-    if (
-        use_physical_flux_residual
-        and not use_deep_gradient_conditioner
-        and not energy_completion_active
-    ):
+    if use_physical_flux_residual and not energy_completion_active:
         for _ in range(maximum_formal_flux_continuations):
             if result.diagnostics.terminal_reason in (
                 "rejected-step-phase-handoff",
@@ -2428,7 +2256,6 @@ def solve_adaptive_lte_structure(
         completion_state = temperature_map() @ result.state
         energy_completion_active = True
         use_physical_flux_residual = True
-        use_deep_gradient_conditioner = False
         solver_phase = "local-energy-completion"
         nodal_coordinates = True
         completion_state = state_from_log_temperature(completion_state)
@@ -2436,6 +2263,7 @@ def solve_adaptive_lte_structure(
             nonlinear_options,
             allow_initial_convergence=False,
             require_unrestricted_step=True,
+            require_measured_stationarity=measure_stationarity,
             linear_regularization=0.0,
         )
         from ._thermal_conditioning import (
@@ -2469,7 +2297,9 @@ def solve_adaptive_lte_structure(
         completion_state, thermal_metadata = thermal_condition(
             completion_state,
             evaluate_state,
-            maximum_sweeps=min(max_iterations, energy_thermal_sweeps),
+            maximum_sweeps=min(
+                max_iterations, _MAXIMUM_THERMAL_CONDITIONING_SWEEPS
+            ),
             local_tolerance=flux_tolerance,
             callback=thermal_report,
         )
@@ -2478,9 +2308,7 @@ def solve_adaptive_lte_structure(
         energy_options.update(
             jacobian_refresh_interval=1,
             broyden_updates=False,
-            step_builder=lambda state, ev, jac, radius: equilibrated_direction(
-                jac, ev.residual
-            ),
+            **energy_direction_options(report_iteration),
         )
         result = solve_trust_region_newton(
             completion_state,
@@ -2576,11 +2404,8 @@ def solve_adaptive_lte_structure(
         ),
         "lower_boundary_screening_tolerance": float(flux_tolerance),
         "structure_solver": "adaptive-trust-region-newton",
-        "convective_trial_correction_enabled": bool(
-            use_convective_trial_correction
-        ),
-        "convective_trial_correction_proposals": int(
-            convective_trial_correction_count
+        "ml2_onset_proposal": _merged_onset_metadata(
+            use_ml2_onset_proposals, onset_proposal_builders
         ),
         "adaptive_structure_driver": "shared-lte",
         "local_energy_enforcement_requested": enforce_local_energy_balance,
@@ -2604,9 +2429,6 @@ def solve_adaptive_lte_structure(
         ),
         "radiative_equilibrium_iterations": total_solver_iterations,
         "convective_preconditioner_iterations": preconditioner_iterations,
-        "conditioned_transport_warm_start_iterations": (
-            conditioned_transport_iterations
-        ),
         "convective_preconditioner_iteration_limit": (
             preconditioner_iteration_limit
             if use_convective_gradient_preconditioner
@@ -2772,22 +2594,6 @@ def solve_adaptive_lte_structure(
         "maximum_formal_flux_continuations": int(
             maximum_formal_flux_continuations
         ),
-        "temperature_normalization_anchor_depth_index": int(
-            normalization_anchor_index
-        ),
-        "temperature_normalization_anchor_rosseland_depth": float(
-            seed.rosseland_optical_depth[normalization_anchor_index]
-        ),
-        "maximum_formal_flux_rosseland_depth": (
-            None
-            if maximum_formal_flux_rosseland_depth is None
-            else float(maximum_formal_flux_rosseland_depth)
-        ),
-        "formal_flux_taper_start_rosseland_depth": (
-            None
-            if formal_flux_taper_start_rosseland_depth is None
-            else float(formal_flux_taper_start_rosseland_depth)
-        ),
         "electron_scattering_source": (
             "coherent-isotropic direct block Feautrier solve"
         ),
@@ -2822,13 +2628,11 @@ def solve_adaptive_lte_structure(
     if mass_transfer:
         # Do not let copied seed metadata mislabel the equations actually used.
         common_metadata["transfer_discretization"] = "column-mass"
-    # This policy record describes the current solve, not inherited seed history.
+    # These policy records describe the current solve, not inherited seed
+    # metadata.
     if completion_handoff_metadata is not None:
         common_metadata["formal_flux_completion_handoff"] = completion_handoff_metadata
-    if use_preconditioner_flux_handoff:
-        common_metadata["convective_preconditioner_flux_handoff"] = handoff_metadata
-    else:
-        common_metadata.pop("convective_preconditioner_flux_handoff", None)
+    common_metadata["convective_preconditioner_flux_handoff"] = handoff_metadata
     from ._convergence import equilibrium_certificate
 
     common_metadata["radiative_equilibrium_solver_converged"] = (

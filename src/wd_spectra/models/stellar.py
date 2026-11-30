@@ -30,10 +30,8 @@ from ..metals import (
     NIST_ASD_STRONG_ION_FILES,
     atomic_database_with_kurucz_iron_group_positions,
     atomic_database_with_kurucz_electron_stark,
-    augment_silicon_ii_kurucz_transitions,
     atomic_database_with_si_ii_he_unified_profile,
     atomic_database_with_rauch_zn_cu_transitions,
-    read_barklem_neutral_hydrogen_broadening,
     read_ca_i_he_profile_table,
     read_mg_he_red_wing_table,
     read_nist_asd_strong_atomic_database,
@@ -95,10 +93,9 @@ class DAConfig:
     # spectrum is returned and the metadata says why.
     mean_3d_line_profiles: bool = False
     balmer_self_broadening_prescription: str | None = None
-    balmer_self_broadening_truncation_closure: str = "stark-core"
     # Flux-conservation numerics (see DZ): photosphere-concentrated structure
-    # depths and a depth-refined final formal solution.  0 and 1 restore the
-    # historical uniform depths and bare-grid formal solution.  None selects
+    # depths and a depth-refined final formal solution.  0 and 1 give
+    # uniform depths and a formal solution on the structure grid.  None selects
     # 3 for the 40-layer standard mesh and 1 for 100 or more layers: with 40
     # layers the steep 10-12 kK hydrogen photosphere still left 0.5% excess
     # flux at concentration 1 (0.2-0.3% at 3), while 100 layers already
@@ -115,8 +112,28 @@ class DAConfig:
     # in pressure down to the seed's own tau_max.  The gray law put those
     # layers in a few per cent of the column mass at up to three times the
     # convective temperature; 4250-5000 K models then stalled at ~0.75
-    # sigma Teff^4.  Radiative seeds are unchanged.  False restores the gray seed.
+    # sigma Teff^4.  Radiative seeds are unchanged.  False uses the gray seed.
     convective_seed: bool = True
+    # Cool upper atmospheres (about 3250-5000 K) have two locally stable LTE
+    # energy balances in the same radiation field: H- bound-free heating
+    # against free-free cooling near 0.85 Teff, and H2 collision-induced
+    # cooling against H-H2 Lyman-alpha-wing heating near 0.6 Teff.  Only the
+    # hot balance exists above, and only the cold one below, a band of a few
+    # layers, so the switch is a front within one layer.  For some front
+    # positions the straddling layer's discrete energy equation has no root:
+    # its optical-depth cell width carries the hot neighbour's H- extinction.
+    # Layers can also be left between the two roots during the solve.
+    # Newton then sits where a root has merged away and the solve ends
+    # unconverged.  Such a failure (solver completion, local energy and/or
+    # temperature stationarity only) is re-solved warm, up to this many
+    # times: first with the stuck layers on the stable frozen-field roots
+    # their residuals point to, then with the largest radiative inversion
+    # moved one layer (deeper, then shallower), then after one exact
+    # (finite-difference) Newton step of the radiative cell energies around
+    # the worst cell: 4750/7.5 stalls beside that block's root, which its
+    # full-system step cannot reach.  Within the two-root band the front
+    # stays where it is seeded.  Certification is unchanged.  0 disables.
+    thermal_branch_restarts: int = 6
 
 
 @dataclass(frozen=True)
@@ -128,8 +145,8 @@ class DBConfig:
     quality: Quality = "standard"
     mixing_length_alpha: float = 1.25
     # Flux-conservation numerics (see DZ): photosphere-concentrated structure
-    # depths and a depth-refined final formal solution.  0 and 1 restore the
-    # historical uniform depths and bare-grid formal solution.
+    # depths and a depth-refined final formal solution.  0 and 1 give
+    # uniform depths and a formal solution on the structure grid.
     photospheric_depth_concentration: float = 1.0
     synthesis_transfer_depth_refinement: int = 4
     # "column-mass": mass control volumes for the structure transfer, local
@@ -161,16 +178,15 @@ class DABConfig:
     lyman_profile_source: Literal["allard", "stark"] = "allard"
     # None: Allard profiles at every Teff; below the 9000-K table the local
     # temperature is clamped to it, as already happens in the cool upper
-    # layers of hotter models.  A number restores a Teff cutoff below which
+    # layers of hotter models.  A number sets a Teff cutoff below which
     # the cool neutral-H wing treatment is used instead.
     allard_minimum_effective_temperature: float | None = None
     balmer_self_broadening_prescription: str | None = None
-    balmer_self_broadening_truncation_closure: str = "stark-core"
     include_molecules: bool = False
     h2_he_cia_path: str | None = None
     # Flux-conservation numerics (see DZ): photosphere-concentrated structure
-    # depths and a depth-refined final formal solution.  0 and 1 restore the
-    # historical uniform depths and bare-grid formal solution.
+    # depths and a depth-refined final formal solution.  0 and 1 give
+    # uniform depths and a formal solution on the structure grid.
     photospheric_depth_concentration: float = 1.0
     synthesis_transfer_depth_refinement: int = 4
     # Optional trace metals, log10 N(Z)/N(H).  They join the H/He charge
@@ -217,8 +233,10 @@ class DZConfig:
     correction, John's He- free-free with a partial-wave shape below his
     0.5063-micron edge, unified Mg I b, Mg II h&k, Ca II H&K, Na I D and
     Si II 1260 + He profiles, Kurucz electron-impact Stark widths for Stout
-    lines without a measured one, level-resolved photoionization of the
-    bundled model atoms and occupation-probability metal partition functions.
+    lines without a measured one, evaluated NIST ASD oscillator strengths for
+    exactly matched Stout transitions, H+ + He <-> HeH+ in the trace-hydrogen
+    ionization, level-resolved photoionization of the bundled model atoms and
+    occupation-probability metal partition functions.
     """
 
     effective_temperature: float = 15_300.0
@@ -240,27 +258,17 @@ class DZConfig:
     lyman_profile_source: Literal["allard", "stark"] = "stark"
     allard_minimum_effective_temperature: float = 9_000.0
     balmer_self_broadening_prescription: str | None = None
-    balmer_self_broadening_truncation_closure: str = "stark-core"
+    # "chianti-reduced": Ca II H&K complete redistribution, with the
+    # line-centre source function scaled by B_nu(nu)/B_nu(nu_0) across the
+    # He-broadened profile so the far wings obey Kirchhoff's law.
     ca_ii_resonance_source: Literal["chianti-reduced", "lte"] = (
         "chianti-reduced"
     )
-    # "nist-asd" (default) replaces exactly matched Stout transitions (UV
-    # included) with evaluated NIST values; "stout" keeps the Stout values.
-    strong_line_atomic_data: Literal["stout", "nist-asd"] = "nist-asd"
-    # H+ + He <-> HeH+ in the trace-hydrogen ionization balance (structure and
-    # synthesis).  HeH+ binds protons where He is dense, raising the H
-    # ionization and the electron density of cool, metal-poor DZA
-    # atmospheres; it has no effect without hydrogen.  Default since
-    # 2026-11-18; False reproduces the earlier models.
-    helium_hydride_ion: bool = True
-    # Ca II H&K complete redistribution (ca_ii_resonance_source
-    # "chianti-reduced"): the line-centre source function scaled by
-    # B_nu(nu)/B_nu(nu_0) across the He-broadened profile, so the far wings
-    # obey Kirchhoff's law.  Default since 2026-11-18; False keeps one source
-    # value per depth at every frequency (the earlier models).
-    ca_ii_crd_frequency_dependent_source: bool = True
 
 
+# Balmer-line self-broadening closure of the LTE presets (DA, DAB, DZ, DAZ);
+# see opacity.balmer_mass_absorption_coefficient.
+_BALMER_SELF_BROADENING_TRUNCATION_CLOSURE = "stark-core"
 # Trihydrogen-cation partition function of the DA and DAZ molecular EOS.
 _H3PLUS_PARTITION_MODEL = "neale-tennyson-1995"
 # Metal lines of the polluted presets: the f-value floor of the structure and
@@ -303,6 +311,70 @@ def _radiative_refinement_depth(n_depth: int) -> int:
     """Next mesh for a failed radiative solve (40 -> 100 -> 200; 100 -> 200)."""
 
     return _DA_RADIATIVE_REFINEMENT_SEED_DEPTH if n_depth < _DA_RADIATIVE_REFINEMENT_SEED_DEPTH else 2 * n_depth
+
+
+# Certificate failures that a thermal-branch restart can address. Anything
+# else (flux, source closure, lower boundary) is left to its own remedy.
+_DA_THERMAL_BRANCH_FAILURES = frozenset(
+    ("solver_completion", "local_energy", "temperature_stationarity")
+)
+
+
+def _da_upper_thermal_front(atmosphere: Atmosphere) -> tuple[int, int] | None:
+    """Return the layers on either side of the largest radiative inversion step.
+
+    A thermal front is a temperature DROP with depth between adjacent layers
+    that carry no convective flux.  The pair with the largest drop in ln T is
+    returned as (upper, lower) node indices.  None means that T never
+    decreases inward in the radiative layers, or that the worst local-energy
+    layer is neither in nor next to that pair (the failure is elsewhere).
+    """
+
+    temperature = np.asarray(atmosphere.temperature, dtype=np.float64)
+    n_depth = temperature.size
+    convective = np.asarray(
+        atmosphere.metadata.get(
+            "convective_flux_fraction_by_interface", np.zeros(n_depth)
+        ),
+        dtype=np.float64,
+    )
+    if convective.shape != (n_depth,) or n_depth < 2:
+        return None
+    # Interface k is the upper face of layer k; layers i and i+1 are bounded
+    # by faces i, i+1 and i+2 (the bottom boundary after the last layer).
+    faces = np.append(np.abs(convective), 0.0)
+    radiative = np.array(
+        [np.all(faces[i:i + 3] == 0.0) for i in range(n_depth - 1)]
+    )
+    drop = np.log(temperature[:-1] / temperature[1:])
+    drop = np.where(radiative & (drop > 0.0), drop, 0.0)
+    if not np.any(drop > 0.0):
+        return None
+    upper = int(np.argmax(drop))
+    cell_residual = atmosphere.metadata.get("cell_energy_balance_relative_residual")
+    if cell_residual is not None:
+        cell_residual = np.abs(np.asarray(cell_residual, dtype=np.float64))
+        if cell_residual.size and np.all(np.isfinite(cell_residual)):
+            worst = int(np.argmax(cell_residual))
+            if not upper - 1 <= worst <= upper + 2:
+                return None
+    return upper, upper + 1
+
+
+def _da_thermal_front_seed(
+    temperature: np.ndarray, front: tuple[int, int], direction: str
+) -> np.ndarray:
+    """Temperatures with the front moved one layer ('deeper' or 'shallower')."""
+
+    upper, lower = front
+    seed = np.asarray(temperature, dtype=np.float64).copy()
+    if direction == "deeper":
+        seed[lower] = seed[upper]
+    elif direction == "shallower":
+        seed[upper] = seed[lower]
+    else:
+        raise ValueError("front direction must be 'deeper' or 'shallower'")
+    return seed
 
 
 def _metal_structure_line_budget(
@@ -351,10 +423,10 @@ def _da_self_broadening_prescription(
     Ali--Griem resonance broadening at every temperature, as in the Montreal
     DA models (Tremblay et al. 2010).  Against SPY/UVES profiles it matches
     or beats Barklem from 6.4 to 11.5 kK, and the two agree to <2e-6 in
-    normalized flux at 20--33 kK.  ``effective_temperature`` is retained so
-    the pre-2026-10-27 temperature-dependent policy can be restored for its
-    historical controls.  An explicit caller override is retained for
-    controlled tests.
+    normalized flux at 20--33 kK.  An explicit ``requested`` prescription
+    ("barklem" or "ali-griem") is returned unchanged.  The policy does not
+    depend on ``effective_temperature``; the argument keeps the call
+    signature shared with the DAH preset.
     """
 
     return "ali-griem" if requested is None else requested
@@ -486,6 +558,12 @@ def compute_da(
         or config.lower_boundary_extensions < 0
     ):
         raise ValueError("lower_boundary_extensions must be a nonnegative integer")
+    if (
+        isinstance(config.thermal_branch_restarts, bool)
+        or not isinstance(config.thermal_branch_restarts, int)
+        or config.thermal_branch_restarts < 0
+    ):
+        raise ValueError("thermal_branch_restarts must be a nonnegative integer")
     self_broadening_prescription = _da_self_broadening_prescription(
         config.effective_temperature, config.balmer_self_broadening_prescription
     )
@@ -513,9 +591,10 @@ def compute_da(
                 self_broadening_prescription
             ),
             balmer_self_broadening_truncation_closure=(
-                config.balmer_self_broadening_truncation_closure
+                _BALMER_SELF_BROADENING_TRUNCATION_CLOSURE
             ),
             convective_seed=config.convective_seed,
+            thermal_branch_seed=config.thermal_branch_restarts > 0,
         )
         full_depth = (
             100 if config.quality == "production" else resolution.n_depth
@@ -530,11 +609,12 @@ def compute_da(
             and config.mixing_length_alpha is None
         )
         if refine_radiative_grid and atmosphere is not None:
-            # Retain a previously refined warm start. Compressing its steep
+            # Keep the depth count of a refined warm start. Compressing its steep
             # ionization transition back onto 100 layers can recreate failure.
             full_depth = max(full_depth, atmosphere.n_depth)
         iteration_offset = 0
         depth_refinements = 0
+        branch_restarts = []
 
         def full_callback(iteration, current_atmosphere, status):
             if iteration_callback is None:
@@ -544,6 +624,7 @@ def compute_da(
             record["depth_points"] = current_atmosphere.n_depth
             record["radiative_depth_refinements"] = depth_refinements
             record["domain_expansion"] = len(domain_segments)
+            record["thermal_branch_restarts"] = len(branch_restarts)
             iteration_callback(iteration + iteration_offset, current_atmosphere, record)
 
         cold_full_solve = initial_atmosphere is None
@@ -602,14 +683,120 @@ def compute_da(
             )))
             seed = None
         domain_iterations = iteration_offset + iterations
+        adaptation_metadata = {}
         if len(domain_segments) > 1:
-            atmosphere = replace(atmosphere, metadata={
-                **atmosphere.metadata,
+            adaptation_metadata.update({
                 "adaptive_domain_segments": domain_segments,
                 "adaptive_domain_expansions": len(domain_segments) - 1,
                 "radiative_equilibrium_iterations_including_domain_adaptation": (
                     domain_iterations
                 ),
+            })
+        # Thin upper layers with two thermal branches (DAConfig comment) can
+        # end an unfinished solve between them. Re-solve the SAME equations
+        # warm from a reseeded structure: first the stuck layers on the
+        # frozen-field stable roots their residuals point to, then the
+        # largest radiative inversion moved one layer, then one exact local
+        # Newton step of the radiative cells around the worst. Each attempt starts
+        # from the previous unfinished structure and must earn its own
+        # complete equilibrium certificate.
+        relocated_iterations = 0
+        tried_seeds = set()
+        latest = atmosphere
+        while len(branch_restarts) < config.thermal_branch_restarts:
+            failures = set(latest.metadata["equilibrium_certificate"]["failures"])
+            if not failures or not failures <= _DA_THERMAL_BRANCH_FAILURES:
+                break
+            candidates = []
+            branch = latest.metadata.get("frozen_field_thermal_branch_seed")
+            if branch is not None:
+                candidates.append((
+                    ("branch", tuple(branch["layers"])),
+                    "branch",
+                    tuple(branch["layers"]),
+                    np.asarray(branch["temperature"], dtype=np.float64),
+                ))
+            front = _da_upper_thermal_front(latest)
+            if front is not None:
+                for direction in ("deeper", "shallower"):
+                    candidates.append((
+                        (front, direction),
+                        direction,
+                        (front[1],) if direction == "deeper" else (front[0],),
+                        _da_thermal_front_seed(latest.temperature, front, direction),
+                    ))
+            local = latest.metadata.get("local_newton_thermal_seed")
+            if local is not None:
+                candidates.append((
+                    ("local-newton", tuple(local["layers"])),
+                    "local-newton",
+                    tuple(local["layers"]),
+                    np.asarray(local["temperature"], dtype=np.float64),
+                ))
+            choice = next(
+                (candidate for candidate in candidates if candidate[0] not in tried_seeds),
+                None,
+            )
+            if choice is None:
+                break
+            key, kind, layers, seed_temperature = choice
+            tried_seeds.add(key)
+            iteration_offset = domain_iterations + relocated_iterations
+            restarted = radiative_equilibrium_hydrogen_atmosphere(
+                config.effective_temperature,
+                config.logg,
+                n_depth=latest.n_depth,
+                tau_max=tau_max,
+                n_continuum_wavelength=resolution.n_continuum,
+                max_iterations=(
+                    min(40, resolution.maximum_iterations)
+                    if refine_radiative_grid and latest.n_depth == 100
+                    else resolution.maximum_iterations
+                ),
+                n_angle=min(resolution.n_angle, 3),
+                initial_temperature=seed_temperature,
+                initial_column_mass=latest.column_mass,
+                iteration_callback=full_callback,
+                **relaxation_kwargs,
+            )
+            restarted_failures = list(
+                restarted.metadata["equilibrium_certificate"]["failures"]
+            )
+            iterations = int(
+                restarted.metadata["radiative_equilibrium_iterations"]
+            )
+            relocated_iterations += iterations
+            branch_restarts.append(dict(
+                kind=kind,
+                layers=[int(layer) for layer in layers],
+                rosseland_depths=[
+                    float(latest.rosseland_optical_depth[layer]) for layer in layers
+                ],
+                temperatures_before=[
+                    float(latest.temperature[layer]) for layer in layers
+                ],
+                temperatures_seeded=[
+                    float(seed_temperature[layer]) for layer in layers
+                ],
+                failures_before=sorted(failures),
+                iterations=iterations,
+                failures=restarted_failures,
+            ))
+            latest = restarted
+            if not restarted_failures:
+                atmosphere = restarted
+                break
+        if branch_restarts:
+            adaptation_metadata.update({
+                "thermal_branch_restarts": branch_restarts,
+                "radiative_equilibrium_iterations_including_thermal_branch_restarts": (
+                    domain_iterations + relocated_iterations
+                ),
+            })
+        domain_iterations += relocated_iterations
+        if adaptation_metadata:
+            atmosphere = replace(atmosphere, metadata={
+                **atmosphere.metadata, **adaptation_metadata,
             })
         while (
             refine_radiative_grid
@@ -704,7 +891,7 @@ def compute_da(
             self_broadening_prescription
         ),
         balmer_self_broadening_truncation_closure=(
-            config.balmer_self_broadening_truncation_closure
+            _BALMER_SELF_BROADENING_TRUNCATION_CLOSURE
         ),
         n_angle=resolution.n_angle,
         transfer_discretization=synthesis_transfer,
@@ -733,7 +920,7 @@ def compute_da(
                 else "explicit override"
             ),
             "balmer_self_broadening_truncation_closure": (
-                config.balmer_self_broadening_truncation_closure
+                _BALMER_SELF_BROADENING_TRUNCATION_CLOSURE
             ),
             "lyman_profiles": (
                 (
@@ -968,6 +1155,7 @@ def compute_db(
         solver_options = dict(
             stark_table=he_i,
             helium_ii_stark_table=he_ii,
+            include_helium_i_impact_lines=True,
             n_depth=resolution.n_depth,
             n_continuum_wavelength=resolution.n_continuum,
             max_iterations=resolution.maximum_iterations,
@@ -1002,6 +1190,13 @@ def compute_db(
                 deepen_on_any_screen_failure=True,
                 restart_after_deepening=True,
                 deepening_pressure_factor=_DB_DEEPENING_PRESSURE_FACTOR,
+                # The column-mass nodes come from the gray seed's tau(m); the
+                # relaxed He- free-free opacity moves them below the photosphere.
+                remesh_depth_concentration=config.photospheric_depth_concentration,
+                # A Newton step from a just-subadiabatic interface cannot see
+                # the ML2 onset; after a measured linear-model failure the
+                # energy solve proposes from the onset-nonlinear model.
+                use_ml2_onset_proposals=True,
             )
         else:
             discretization_options = {}
@@ -1290,6 +1485,7 @@ def compute_dab(
             molecular_h_he=molecular,
             stark_table=he_i,
             helium_ii_stark_table=he_ii,
+            include_helium_i_impact_lines=True,
             n_depth=resolution.n_depth,
             n_continuum_wavelength=resolution.n_continuum,
             max_iterations=resolution.maximum_iterations,
@@ -1302,7 +1498,7 @@ def compute_dab(
                 self_broadening_prescription
             ),
             hydrogen_self_broadening_truncation_closure=(
-                config.balmer_self_broadening_truncation_closure
+                _BALMER_SELF_BROADENING_TRUNCATION_CLOSURE
             ),
             initial_temperature=(
                 None if initial_atmosphere is None else initial_atmosphere.temperature
@@ -1350,7 +1546,7 @@ def compute_dab(
             self_broadening_prescription
         ),
         hydrogen_self_broadening_truncation_closure=(
-            config.balmer_self_broadening_truncation_closure
+            _BALMER_SELF_BROADENING_TRUNCATION_CLOSURE
         ),
         n_angle=resolution.n_angle,
         transfer_depth_refinement=config.synthesis_transfer_depth_refinement,
@@ -1393,7 +1589,7 @@ def compute_dab(
                 else "explicit override"
             ),
             "balmer_self_broadening_truncation_closure": (
-                config.balmer_self_broadening_truncation_closure
+                _BALMER_SELF_BROADENING_TRUNCATION_CLOSURE
             ),
             "convection": (
                 f"ML2/alpha={config.mixing_length_alpha:g}"
@@ -1476,8 +1672,8 @@ def _polluted_helium_level_resolved_photoionization(
     from ..d6 import (
         NORAD_LEVEL_RESOLVED_FILES,
         read_identified_norad_photoionization,
-        D6_TLUSTY_RAP_FILES,
-        D6_TLUSTY_TOPBASE_FILES,
+        TLUSTY_RAP_FILES,
+        TLUSTY_TOPBASE_FILES,
         read_tlusty_topbase_lte_photoionization,
         merge_topbase_photoionization_databases,
         read_sirocco_topbase_lte_photoionization,
@@ -1492,12 +1688,12 @@ def _polluted_helium_level_resolved_photoionization(
 
     tlusty = [
         (data.tlusty_atoms / name, element, charge)
-        for name, (_, _, element, charge) in D6_TLUSTY_TOPBASE_FILES.items()
+        for name, (_, _, element, charge) in TLUSTY_TOPBASE_FILES.items()
         if wanted(element, charge)
     ]
     rap = [
         (data.tlusty_atoms / name, element, charge)
-        for name, (_, _, element, charge) in D6_TLUSTY_RAP_FILES.items()
+        for name, (_, _, element, charge) in TLUSTY_RAP_FILES.items()
         if wanted(element, charge)
     ]
     sirocco = [
@@ -1569,7 +1765,11 @@ def compute_dz(
         data.verner_photoionization,
     )
     data.require(data.helium_reos3)
-    helium_reos3 = read_helium_reos3_table(data.helium_reos3)
+    # REOS3 supplies only its non-ideal excess over the HM EOS; the HM EOS
+    # carries helium ionization (the table's isotherms cannot: dense_eos).
+    helium_reos3 = read_helium_reos3_table(data.helium_reos3).with_interpolation(
+        "hm-excess"
+    )
     from ..dense_helium_continuum import DenseHeliumCorrectionTable
 
     data.require(data.helium_minus_dense_free_free)
@@ -1597,28 +1797,24 @@ def compute_dz(
         elements=elements,
         maximum_charge=config.maximum_metal_charge,
     )
-    atomic = augment_silicon_ii_kurucz_transitions(atomic)
-    if config.strong_line_atomic_data not in ("stout", "nist-asd"):
-        raise ValueError(
-            "strong_line_atomic_data must be 'stout' or 'nist-asd'"
+    # Exactly matched Stout transitions (UV included) take evaluated NIST ASD
+    # values.
+    nist_paths = [
+        data.nist_asd_strong / filename
+        for filename, (_, _, element, charge) in (
+            NIST_ASD_STRONG_ION_FILES.items()
         )
-    if config.strong_line_atomic_data == "nist-asd":
-        nist_paths = [
-            data.nist_asd_strong / filename
-            for filename, (_, _, element, charge) in (
-                NIST_ASD_STRONG_ION_FILES.items()
-            )
-            if element in elements and charge <= config.maximum_metal_charge
-        ]
-        if nist_paths:
-            data.require(*nist_paths)
-            # Replace every accuracy-graded (C or better) NIST transition the
-            # synthesis can include, not only f >= 0.01: UV abundance lines
-            # such as Si II 1808 (f = 0.002) are weak but important.
-            atomic = read_nist_asd_strong_atomic_database(
-                nist_paths, atomic,
-                minimum_oscillator_strength=_METAL_MINIMUM_OSCILLATOR_STRENGTH,
-            )
+        if element in elements and charge <= config.maximum_metal_charge
+    ]
+    if nist_paths:
+        data.require(*nist_paths)
+        # Replace every accuracy-graded (C or better) NIST transition the
+        # synthesis can include, not only f >= 0.01: UV abundance lines
+        # such as Si II 1808 (f = 0.002) are weak but important.
+        atomic = read_nist_asd_strong_atomic_database(
+            nist_paths, atomic,
+            minimum_oscillator_strength=_METAL_MINIMUM_OSCILLATOR_STRENGTH,
+        )
     atomic = atomic_database_with_kurucz_electron_stark(atomic)
     atomic = atomic_database_with_si_ii_he_unified_profile(atomic)
     if "Mg" in elements:
@@ -1735,6 +1931,7 @@ def compute_dz(
             config.logg,
             stark_table=he_i,
             helium_ii_stark_table=he_ii,
+            include_helium_i_impact_lines=True,
             n_depth=resolution.n_depth,
             n_continuum_wavelength=resolution.n_continuum,
             max_iterations=resolution.maximum_iterations,
@@ -1759,13 +1956,12 @@ def compute_dz(
             metal_line_opacity_sampling_resolution=_STRUCTURE_OPACITY_SAMPLING_RESOLUTION,
             depth_concentration=config.photospheric_depth_concentration,
             include_dense_helium_metal_ionization=True,
-            include_helium_hydride_ion=config.helium_hydride_ion,
             metal_occupation_probability_partitions=True,
             hydrogen_self_broadening_prescription=(
                 self_broadening_prescription
             ),
             hydrogen_self_broadening_truncation_closure=(
-                config.balmer_self_broadening_truncation_closure
+                _BALMER_SELF_BROADENING_TRUNCATION_CLOSURE
             ),
             include_hydrogen_series_pseudocontinuum=True,
             unified_allard_table=allard,
@@ -1794,6 +1990,15 @@ def compute_dz(
             restart_after_deepening=True,
             deepening_pressure_factor=_DZ_DEEPENING_PRESSURE_FACTOR,
             early_deepening_escape_limit=_DZ_EARLY_DEEPENING_ESCAPE_LIMIT,
+            # Cool, metal-poor helium: the gray seed's deep layers are far too
+            # hot and opaque (bottom barely below the photosphere, first-phase
+            # escape 0.42 at 8000 K, log g 7, Ca/He -12), and the convection is
+            # so efficient that its flux-carrying superadiabatic excess
+            # (~2e-4) is below the temperature tolerance, so the direct ML2
+            # flux rows are ill-conditioned (REOS3 nabla_ad varies with T).
+            # Seed on the adiabat and use the equivalent gradient rows there.
+            convective_seed=True,
+            use_adiabatic_asymptotic_conditioning=True,
         )
     assert atmosphere is not None
     if relax_atmosphere:
@@ -1819,8 +2024,6 @@ def compute_dz(
         ca_ii_he_profile_table=ca_ii_he,
         ca_i_he_profile_table=ca_i_he,
         include_dense_helium_metal_ionization=True,
-        include_helium_hydride_ion=config.helium_hydride_ion,
-        ca_ii_crd_frequency_dependent_source=config.ca_ii_crd_frequency_dependent_source,
         metal_occupation_probability_partitions=True,
         minimum_metal_oscillator_strength=_METAL_MINIMUM_OSCILLATOR_STRENGTH,
         maximum_metal_lines=formal_lines,
@@ -1828,7 +2031,7 @@ def compute_dz(
             self_broadening_prescription
         ),
         hydrogen_self_broadening_truncation_closure=(
-            config.balmer_self_broadening_truncation_closure
+            _BALMER_SELF_BROADENING_TRUNCATION_CLOSURE
         ),
         include_hydrogen_series_pseudocontinuum=True,
         unified_allard_table=allard,
@@ -1850,19 +2053,14 @@ def compute_dz(
         spectrum,
         config,
         {
-            # v9: NIST ASD strong-line data by default (2026-11-02); "stout" keeps v8.
-            "preset": (
-                "DZ-production-v9"
-                if config.strong_line_atomic_data == "nist-asd"
-                else "DZ-production-v8-paper-stout"
-            ),
+            "preset": "DZ-production-v9",
             "abundance_source": (
                 "Klein et al. (2010), GD 40"
                 if default_abundances
                 else "caller-supplied"
             ),
             "atomic_lines": getattr(atomic, "source", "Stout"),
-            "strong_line_atomic_data": config.strong_line_atomic_data,
+            "strong_line_atomic_data": "nist-asd",
             "kurucz_electron_stark": True,
             "si_ii_he_unified_profile": True,
             "mg_i_b_he_unified_profile": True,
@@ -1875,15 +2073,11 @@ def compute_dz(
             "na_i_he_unified_profile": (
                 na_i_he.source if na_i_he is not None else False
             ),
-            "si_ii_kurucz_transitions": True,
             "helium_hydride_ion": (
                 "H+ + He <-> HeH+ (D0 Pachucki & Komasa 2012; Q ExoMol ADJSAAM)"
-                if config.helium_hydride_ion else False
             ),
             "ca_ii_crd_source": (
                 "line-centre S scaled by B_nu(nu)/B_nu(nu0) (Kirchhoff wings)"
-                if config.ca_ii_crd_frequency_dependent_source
-                else "one source value per depth"
             ),
             "maximum_metal_charge": config.maximum_metal_charge,
             "photoionization": (
@@ -1930,7 +2124,7 @@ def compute_dz(
             "dense_helium_free_free": {
                 "mode": "rogers-young", "table_sha256": helium_minus_table.sha256,
             },
-            "bulk_helium_eos": helium_reos3.source,
+            "bulk_helium_eos": helium_reos3.source + "; non-ideal excess over HM",
             "microfields": "Q-MHD for He and trace H",
             "neutral_broadening": "unsold",
             "unified_metal_helium_profiles": (
@@ -1955,7 +2149,7 @@ def compute_dz(
                 else "explicit override"
             ),
             "balmer_self_broadening_truncation_closure": (
-                config.balmer_self_broadening_truncation_closure
+                _BALMER_SELF_BROADENING_TRUNCATION_CLOSURE
             ),
             "hydrogen_series_pseudocontinuum": (
                 config.log_hydrogen_abundance is not None

@@ -3,7 +3,8 @@
 [Documentation home](../README.md)
 
 This guide is for people who change OpenWD. To compute spectra, read
-[getting started](../getting-started.md).
+[getting started](../getting-started.md). The [code layout](code-layout.md)
+says where each part of the code lives.
 
 ## Install for development
 
@@ -59,8 +60,8 @@ pytest
   unit tests.
 - To run one file, give its path, for example
   `pytest tests/test_documentation.py`.
-- The cool-model component tests are in `research/cool_models`. Run them with
-  `PYTHONPATH=src:research/cool_models pytest research/cool_models -o addopts=-ra`.
+- The tests of the dense-helium DB worker (`wd_spectra._cool`) are the
+  `tests/test_cool_*.py` files; they run with the other unit tests.
 
 ### Import path
 
@@ -81,8 +82,8 @@ source, data and compiled modules.
 
 | Tier | Contents | When to run |
 | --- | --- | --- |
-| `fast` | `pytest tests -m 'not canary and not spectral'` and the cool-model component tests | After each change |
-| `spectra` | Fixed-atmosphere spectrum regressions for DA, DB, DAB, DAH, DZ, DAZ, DQ, D6 and sdB | After a change to opacity, line profiles or transfer |
+| `fast` | `pytest tests -m 'not canary and not spectral'` | After each change |
+| `spectra` | Fixed-atmosphere spectrum regressions for DA, DB, DAB, DAH, DZ, DAZ, DQ, D6, warm DQ and sdB | After a change to opacity, line profiles or transfer |
 | `regression` | J1637 (D6) two-step warm trajectory against the current frozen reference | After a change that affects D6 |
 | `cold` | Cold-start canaries: each protected model from parameters, with all convergence checks | For a final candidate |
 | `full` | `fast`, then `spectra`, then `cold`; stops at the first failed tier | Before a release |
@@ -117,8 +118,8 @@ Earlier reference versions and their replay scopes are retained in git history.
 
 The `molecular-dab-*` cold cases need the HITRAN `H2-He_2011.cia` table.
 Put it in the directory given by `OPENWD_RESEARCH_DATA` (default `.cache/molecular-opacity`).
-Check it with `python research/cool_models/check_data.py`. Missing data
-cause a failure. The [cool-model guide](../../research/cool_models/README.md)
+Check it with `python -m wd_spectra._cool.molecular_dab_data`. Missing data
+cause a failure. The [installation guide](../installation.md#external-data)
 gives the details.
 
 ## GitHub checks
@@ -132,7 +133,6 @@ gives the details.
 | --- | --- |
 | `unit-and-component` | Python 3.9 and 3.12, four shards each (`tools/ci_shard.py`). Each shard runs `pytest -m 'not canary and not spectral'` on its test files. The job first checks the dependencies, the import path and the C extension. |
 | `fixed-spectra` | Python 3.12, two lanes of `tools/validate.py spectra`. On a pull request, it runs only if numerical inputs changed. |
-| `cool-workflow-components` | `pytest research/cool_models` on Python 3.9 and 3.12. |
 
 ### Protected model canaries
 
@@ -164,7 +164,7 @@ these paths:
 - `tools/validation_policy.py`;
 - test files in `tests/*.py`, except the canary and spectral test files that
   the policy lists;
-- `research/test_*` files and `examples/generate_spectrum.ipynb`;
+- `research/**/test_*` files and `examples/generate_spectrum.ipynb`;
 - the descriptive fields `sigma` and `v_over_i_level` in
   `src/wd_spectra/data/validation/dah/re-j0317-853-vi.json`.
 
@@ -204,6 +204,8 @@ To approve an intentional physics change:
 1. Get a physics review and the approval of a maintainer.
 2. Write a capture script `research/capture_<topic>_controls.py`. The script
    must refuse an existing output directory. Tests and CI never run it.
+   Remove it in a later pull request once the controls are merged; the fixture
+   README names the commit that holds it.
 3. Synthesize affected fixed-spectrum controls on the same frozen structures
    and wavelength grids, then replace the affected files in
    `tests/data/approved_regressions/current/`.

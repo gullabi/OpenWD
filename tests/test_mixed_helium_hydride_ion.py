@@ -56,7 +56,7 @@ def test_molecular_mixed_eos_heh_conservation_and_mass_action(log_ratio):
     assert on.electron_density[0] / off.electron_density[0] > 1.05
 
 
-def test_heh_default_on_and_switch_restores_previous_chemistry(monkeypatch):
+def test_heh_is_on_by_default_and_can_be_excluded():
     assert eos.MIXED_HELIUM_HYDRIDE_ION_DEFAULT is True
     for function in (eos.hummer_mihalas_hydrogen_helium_lte, molecular_hydrogen_helium_lte):
         default = function(T, P, -2.0)
@@ -65,15 +65,10 @@ def test_heh_default_on_and_switch_restores_previous_chemistry(monkeypatch):
         assert default.helium_hydride_ion_density is not None
         assert off.helium_hydride_ion_density is None
         np.testing.assert_array_equal(default.electron_density, on.electron_density)
-        monkeypatch.setattr(eos, "MIXED_HELIUM_HYDRIDE_ION_DEFAULT", False)
-        np.testing.assert_array_equal(function(T, P, -2.0).electron_density, off.electron_density)
-        monkeypatch.setattr(eos, "MIXED_HELIUM_HYDRIDE_ION_DEFAULT", True)
 
 
-def test_molecular_enthalpy_includes_heh_binding(monkeypatch):
-    monkeypatch.setattr(eos, "MIXED_HELIUM_HYDRIDE_ION_DEFAULT", False)
-    off, _ = molecular_hydrogen_helium_enthalpy(T, P, -1.0)
-    monkeypatch.setattr(eos, "MIXED_HELIUM_HYDRIDE_ION_DEFAULT", True)
+def test_molecular_enthalpy_includes_heh_binding():
+    off, _ = molecular_hydrogen_helium_enthalpy(T, P, -1.0, include_helium_hydride_ion=False)
     on, state = molecular_hydrogen_helium_enthalpy(T, P, -1.0)
     assert state.helium_hydride_ion_density is not None
     assert np.all(np.isfinite(on)) and not np.array_equal(on, off)

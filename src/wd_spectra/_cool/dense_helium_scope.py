@@ -1,8 +1,13 @@
-"""Dense-He table/bulk EOS base and the scope that installs it in the DB runner.
+"""Dense-helium EOS base class and the scope that installs it in the DB worker.
 
-REOS.3 supplies bulk density and caloric quantities; an HNC interaction table
-supplies excess chemical potentials. All out-of-domain requests fail. There
-is no alternate EOS or electron floor.
+`AtomicDenseEOS` combines bulk density and caloric quantities from a He-REOS.3
+interpolant with excess chemical potentials from an HNC interaction table.
+Every out-of-domain request raises `DenseHeliumDomainError`; there is no
+alternate EOS or electron floor. `dense_eos_scope` replaces the helium EOS,
+thermodynamics and continuum opacity of `wd_spectra.eos`,
+`wd_spectra.atmosphere`, `wd_spectra.helium` and the worker module
+(`dense_db_runner`) for the duration of one worker run, and writes the
+worker's structure, spectrum and metadata files.
 """
 from contextlib import contextmanager, ExitStack
 from dataclasses import replace
@@ -16,10 +21,12 @@ from scipy.interpolate import RectBivariateSpline
 import wd_spectra.eos as eos
 from .dense_helium_limits import DenseHeliumDomainError
 
-PHYSICS = ('EXPERIMENTAL atomic REOS3 + HNC neutral/He+ insertion + thesis electron '
+PHYSICS = ('atomic REOS3 + HNC neutral/He+ insertion + thesis electron '
            'insertion; He2+ chemistry/bound-free ABSENT; collective He- free-free '
            'and refraction ABSENT; not validated dense-He atmosphere physics')
 TABLE_VERSION = 'atomic-hnc-young1981-bruno2010-v1'
+# Rosseland optical depth of the transport seed's upper boundary.
+SURFACE_ROSSELAND_DEPTH = 1e-8
 
 
 class AtomicDenseEOS:
@@ -27,7 +34,6 @@ class AtomicDenseEOS:
     species_count = 2
     physics = PHYSICS
     dimer_description = 'free-free only; molecular bound-free absent'
-    output_stem = 'atomic-dense'
 
     def __init__(self, bulk, interaction_path):
         self.bulk = bulk
@@ -88,32 +94,20 @@ class AtomicDenseEOS:
     def thermodynamics(self, temperature, pressure, **options):
         # As in the neutral-dominated REOS + trace-chemistry construction,
         # the tabulated bulk energy is not amended with a second ideal EOS.
-        if hasattr(self.bulk, 'thermodynamics'):
-            return self.bulk.thermodynamics(temperature, pressure)
-        t, p = np.broadcast_arrays(np.asarray(temperature, float), np.asarray(pressure, float))
-        eps = 2e-4
-        cold_rho, cold_u = self.bulk_state(t*np.exp(-eps), p)
-        hot_rho, hot_u = self.bulk_state(t*np.exp(eps), p)
-        rho, _ = self.bulk_state(t, p)
-        cp = ((hot_u+p/hot_rho)-(cold_u+p/cold_rho))/(2*t*np.sinh(eps))
-        expansion = -np.log(hot_rho/cold_rho)/(2*eps)
-        gradient = p*expansion/(rho*t*cp)
-        if (np.any(~np.isfinite(cp)) or np.any(cp <= 0) or np.any(expansion <= 0)
-                or np.any(~np.isfinite(gradient))):
-            raise ValueError('invalid REOS thermal derivatives')
-        return eos.HeliumThermodynamics(cp, expansion, gradient)
+        return self.bulk.thermodynamics(temperature, pressure)
 
 
 def transport_surface_boundary(runner, model, teff, logg, **options):
-    """Construct just the Eddington surface seed, not an unnecessary gray column.
+    """Construct just the Eddington surface point of the transport seed.
 
-    The old seed computes a whole gray atmosphere to use only its first point,
-    probing arbitrarily low P and high T outside this EOS's domain. Here solve
-    P*kappa_R/g=tau_min at the same Eddington boundary temperature. This is an
-    approximate INITIAL condition, not a converged atmosphere or EOS fallback.
+    The worker's seed uses only the first point of a gray atmosphere, and a
+    whole gray column would probe low P and high T outside this EOS's domain.
+    Instead solve P*kappa_R/g = tau_min at the Eddington boundary temperature.
+    This is an approximate initial condition, not a converged atmosphere or an
+    EOS fallback.
     """
     from scipy.optimize import brentq
-    tau = getattr(model, 'surface_rosseland_depth', 1e-8)
+    tau = SURFACE_ROSSELAND_DEPTH
     temperature = teff*(.75*(tau+2/3))**.25
     upper = np.searchsorted(model.bulk.temperature_grid, temperature)
     if upper == 0 or upper == len(model.bulk.temperature_grid):
@@ -138,36 +132,30 @@ def transport_surface_boundary(runner, model, teff, logg, **options):
 
 
 @contextmanager
-def atomic_dense_experiment(runner, model, *, opacity_factory, least_squares_merit=False):
-    from wd_spectra import atmosphere, convection, helium
+def dense_eos_scope(runner, model, *, opacity_factory):
+    """Install ``model`` and its opacity in the DB worker; restore on exit.
+
+    The nonlinear merit is the RMS residual, the objective of the worker's
+    least-squares proposals. All flux, local-energy and step convergence
+    gates are unchanged.
+    """
+    from wd_spectra import atmosphere, helium
     from wd_spectra.models.common import _jsonable
     original_compute = runner.compute_db
-    original_run = runner.run
     original_solver = runner.radiative_equilibrium_helium_atmosphere
-
-    def run(args):
-        args.experimental_physics = model.physics
-        if hasattr(model,'sha256'):
-            args.experimental_material_certificate_version=2
-            args.experimental_material_table_sha256=model.sha256
-        args.experimental_exact_dense_materials = getattr(model,'exact_dense_materials',False)
-        args.experimental_dense_options = getattr(model,'experiment_options',{})
-        args.experimental_positive_radiative_rates = getattr(model,'positive_radiative_rates',False)
-        args.experimental_source_sha256 = getattr(model,'source_sha256',{})
-        return original_run(args)
 
     def solve(*args, **kwargs):
         a = original_solver(*args, **kwargs)
         return replace(a, metadata={**a.metadata,
             'eos': model.physics, 'bulk_helium_eos': model.bulk.source,
             'helium_dimer_ion_continuum': model.dimer_description,
-            'experimental_nonlinear_merit': 'RMS' if least_squares_merit else 'production RMS + 0.25 max',
-            'experimental_dense_helium': model.physics, 'interaction_table_sha256': model.sha256})
+            'nonlinear_merit': 'RMS',
+            'dense_helium': model.physics, 'interaction_table_sha256': model.sha256})
 
     def compute(*args, **kwargs):
         a = kwargs['initial_atmosphere']
         kwargs['initial_atmosphere'] = replace(a, metadata={**a.metadata,
-            'experimental_dense_helium': model.physics, 'interaction_table_sha256': model.sha256})
+            'dense_helium': model.physics, 'interaction_table_sha256': model.sha256})
         return original_compute(*args, **kwargs)
 
     def save(result, path):
@@ -176,47 +164,43 @@ def atomic_dense_experiment(runner, model, *, opacity_factory, least_squares_mer
         extra = {}
         if hasattr(model,'chemistry'):
             chemistry=model.chemistry(a.temperature,a.mass_density)
-            extra['experimental_molecular_ion_density']=chemistry.molecular_ion
-            extra['experimental_atomic_ion_density']=chemistry.atomic_ion
-        np.savez_compressed(path/f'experimental-{model.output_stem}-structure.npz',
-            experimental_logg=a.logg, experimental_effective_temperature=a.effective_temperature,
-            experimental_temperature=a.temperature, experimental_pressure=a.gas_pressure,
-            experimental_density=a.mass_density, experimental_electron_density=a.electron_density,
-            experimental_column_mass=a.column_mass, experimental_tau=a.rosseland_optical_depth,**extra)
+            extra['molecular_ion_density']=chemistry.molecular_ion
+            extra['atomic_ion_density']=chemistry.atomic_ion
+        np.savez_compressed(path/'structure.npz',
+            logg=a.logg, effective_temperature=a.effective_temperature,
+            temperature=a.temperature, pressure=a.gas_pressure,
+            density=a.mass_density, electron_density=a.electron_density,
+            column_mass=a.column_mass, tau=a.rosseland_optical_depth,**extra)
         columns = [result.spectrum.wavelength_angstrom, result.spectrum.surface_flux_lambda]
         if result.spectrum.continuum_flux_lambda is not None:
             columns.append(result.spectrum.continuum_flux_lambda)
-        np.savetxt(path/'experimental-spectrum.txt', np.column_stack(columns), header=model.physics)
-        (path/'experimental-metadata.json').write_text(json.dumps(dict(
+        np.savetxt(path/'spectrum.txt', np.column_stack(columns), header=model.physics)
+        (path/'metadata.json').write_text(json.dumps(dict(
             effective_temperature=a.effective_temperature, logg=a.logg,
             physics=model.physics, interaction_table_sha256=model.sha256,
             compatible_with_production_checkpoint_loader=False,
             atmosphere=_jsonable(a.metadata)), indent=2)+'\n')
 
     with ExitStack() as stack:
-        # The standalone research runner installs proposal dispatchers by
-        # assignment. Restore those too if this scope is used in a longer
-        # lived Python process, including an exception during a run.
-        from wd_spectra import adaptive_structure
+        # The worker installs its proposal dispatchers by assignment. Restore
+        # them too, including after an exception, in a longer-lived process.
+        from wd_spectra import adaptive_structure, nonlinear
         for name in ('solve_adaptive_lte_structure', 'solve_trust_region_newton'):
             stack.enter_context(patch.object(adaptive_structure, name,
                                              getattr(adaptive_structure, name)))
-        if least_squares_merit:
-            from wd_spectra import nonlinear
-            # Match the cheap least-squares proposal's objective. All actual
-            # flux/local-energy/step convergence gates are unchanged.
-            stack.enter_context(patch.object(nonlinear, '_residual_merit',
-                lambda r: float(np.sqrt(np.mean(np.asarray(r)**2)))))
+        stack.enter_context(patch.object(nonlinear, '_residual_merit',
+            lambda r: float(np.sqrt(np.mean(np.asarray(r)**2)))))
         for module in (eos, atmosphere, runner):
             stack.enter_context(patch.object(module, 'hummer_mihalas_helium_lte', model.lte))
-        for module in (eos, convection, runner):
+        # The structure solver takes thermodynamics from callbacks built in
+        # wd_spectra.atmosphere with eos.hummer_mihalas_helium_thermodynamics.
+        for module in (eos, runner):
             stack.enter_context(patch.object(module, 'hummer_mihalas_helium_thermodynamics', model.thermodynamics))
         absorption = opacity_factory(helium.helium_continuum_mass_absorption_coefficient)
         for module in (helium,runner):
             stack.enter_context(patch.object(module,'helium_continuum_mass_absorption_coefficient',absorption))
         stack.enter_context(patch.object(runner, 'compute_db', compute))
         stack.enter_context(patch.object(runner, 'save_model_result', save))
-        stack.enter_context(patch.object(runner, 'run', run))
         stack.enter_context(patch.object(runner, 'radiative_equilibrium_helium_atmosphere', solve))
         stack.enter_context(patch.object(runner, 'helium_continuum_atmosphere',
             lambda *args, **kwargs: transport_surface_boundary(runner, model, *args, **kwargs)))

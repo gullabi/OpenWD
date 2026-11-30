@@ -51,10 +51,6 @@ class NonlinearProposal:
 
     direction: FloatArray
     limited: bool = False
-    # Optional structured local model, evaluated at a displacement from the
-    # current anchor. It changes trust-model prediction, never the physical
-    # residual or acceptance test. None retains the linear Jacobian model.
-    residual_model: Callable[[FloatArray], FloatArray] | None = None
 
 
 @dataclass(frozen=True)
@@ -129,7 +125,6 @@ class NonlinearDiagnostics:
     rejected_trial_line_search_factors: tuple[float, ...]
     rejected_trial_residual_maxima: tuple[float, ...]
     rejected_trial_worst_residual_indices: tuple[int, ...]
-    model_screened_trials: int = 0
 
 
 @dataclass(frozen=True)
@@ -169,7 +164,6 @@ def nonlinear_result_metadata(
             diagnostics.acceptance_test_rejections
         ),
         "analytic_restarts": diagnostics.analytic_restarts,
-        "model_screened_trials": diagnostics.model_screened_trials,
         "finite_difference_jacobian_rebuilds": (
             diagnostics.finite_difference_jacobian_rebuilds
         ),
@@ -281,7 +275,6 @@ def solve_trust_region_newton(
     ]
     | None = None,
     step_measure: Callable[[FloatArray, FloatArray], float] | None = None,
-    trust_step_measure: Callable[[FloatArray, FloatArray], float] | None = None,
     stationary_completion_iterations: int | None = None,
     allow_initial_convergence: bool = True,
     linear_regularization: float = 1.0e-8,
@@ -290,14 +283,13 @@ def solve_trust_region_newton(
         [FloatArray, NonlinearEvaluation[Payload], FloatArray, float], FloatArray | NonlinearProposal
     ] | None = None,
     merit_function: Literal["rms-max", "least-squares"] = "rms-max",
-    trust_update: Literal["legacy", "model-agreement"] = "legacy",
     broyden_updates: bool = True,
-    nonlinear_model_globalization: bool = False,
     iteration_correction: Callable[
         [FloatArray, NonlinearEvaluation[Payload]], NonlinearCorrection[Payload] | None
     ] | None = None,
     converge_when_proposal_limited: bool = False,
     require_unrestricted_step: bool = False,
+    require_measured_stationarity: bool = False,
 ) -> NonlinearResult[Payload]:
     """Solve a square nonlinear system with automatic globalization.
 
@@ -332,34 +324,43 @@ def solve_trust_region_newton(
     solve; it never removes the physical trust bound or trial acceptance tests.
     ``merit_function='least-squares'`` uses half the mean squared residual for
     acceptance AND model agreement, matching an unweighted bounded subproblem.
-    ``trust_update='model-agreement'`` requires a positive predicted reduction,
-    good agreement and an unmodified boundary-sized step before radius growth.
-    ``broyden_updates=False`` preserves fresh analytic tangents, including after
-    rejected trials. Existing approximate-tangent callers retain their defaults.
-    ``trust_step_measure`` optionally measures the full trust-region geometry
-    independently of the physical ``step_measure`` used for stationarity and
-    history. Use it when the bounded subproblem includes auxiliary variables.
-    Clipping, trial bounds and boundary-triggered radius growth all use this
-    same measure. None preserves the existing physical-step geometry.
+    The trust radius follows backtracking: it halves after an accepted step
+    that needed a line-search factor below one half, and grows by 1.5 (good
+    linear-model agreement) or 1.25 after a full step. A poor agreement ratio
+    requests a fresh Jacobian but does not shrink the radius by itself.
+    ``broyden_updates=False`` keeps fresh analytic tangents unmodified,
+    including after rejected trials; the default applies rank-one secant
+    updates for approximate tangents.
     ``iteration_correction`` optionally supplies a separate material update,
     with its own backtracking rather than Newton's trust bound. It is tried
     at most once between Newton attempts, after checking measured stationarity.
     Accepted corrections require full residual evaluation, all acceptance
     guards and a fresh Jacobian. They never establish convergence or alter
-    Newton's trust radius. The default None leaves existing solves unchanged.
-    ``nonlinear_model_globalization`` screens trials with the supplied nonlinear
-    residual model, and recomputes a smaller bounded proposal after rejection.
-    It requires fresh analytic tangents (no Broyden updates). Screening can
-    only reject: every accepted step still requires a physical evaluation.
-    Default False preserves the existing rejection/restart policy.
+    Newton's trust radius.
     ``require_unrestricted_step`` additionally requires the proposal before
     trust clipping and backtracking to meet ``step_tolerance``. This prevents
     final physical solves from stopping merely because damping made a large
-    correction small. The default preserves provisional-phase behavior.
+    correction small. Provisional phases leave it off.
+    ``require_measured_stationarity`` applies when the accepted-step test
+    passes while the trust radius is below ``step_tolerance``. A proposal
+    made inside such a radius cannot show that the correction is small (a
+    step builder receives the radius), so the solve does not stop there: it
+    raises the radius to ``step_tolerance``, computes a fresh proposal at the
+    accepted state, and stops only if that proposal is itself below
+    ``step_tolerance`` (``stationary-residual-converged``). Otherwise the
+    ordinary trust-region iteration continues from the raised radius. Stops
+    at a radius of at least ``step_tolerance`` and the iteration-cap test do
+    not depend on this option.
     """
 
     if not isinstance(require_unrestricted_step, bool):
         raise ValueError("require_unrestricted_step must be boolean")
+    if not isinstance(require_measured_stationarity, bool):
+        raise ValueError("require_measured_stationarity must be boolean")
+    if require_measured_stationarity and maximum_trust_radius < step_tolerance:
+        raise ValueError(
+            "measured stationarity requires maximum_trust_radius >= step_tolerance"
+        )
 
     state = np.asarray(initial_state, dtype=np.float64).copy()
     if state.ndim != 1 or state.size < 2 or np.any(~np.isfinite(state)):
@@ -370,16 +371,8 @@ def solve_trust_region_newton(
         raise ValueError("allow_initial_convergence must be boolean")
     if merit_function not in ("rms-max", "least-squares"):
         raise ValueError("unknown nonlinear merit function")
-    if trust_update not in ("legacy", "model-agreement"):
-        raise ValueError("unknown trust update policy")
     if not isinstance(broyden_updates, bool):
         raise ValueError("broyden_updates must be boolean")
-    if not isinstance(nonlinear_model_globalization, bool):
-        raise ValueError("nonlinear_model_globalization must be boolean")
-    if nonlinear_model_globalization and broyden_updates:
-        raise ValueError("nonlinear model globalization requires broyden_updates=False")
-    if nonlinear_model_globalization and jacobian_refresh_interval != 1:
-        raise ValueError("nonlinear model globalization requires jacobian_refresh_interval=1")
     if not np.isfinite(linear_regularization) or linear_regularization < 0:
         raise ValueError("linear_regularization must be finite and nonnegative")
     if residual_tolerance <= 0.0 or step_tolerance <= 0.0:
@@ -412,15 +405,6 @@ def solve_trust_region_newton(
             return 0.5 * float(np.mean(residual**2))
         return _residual_merit(residual)
 
-    trust_measure = step_measure if trust_step_measure is None else trust_step_measure
-
-    def trust_size(old, new):
-        value = (float(np.max(abs(new-old))) if trust_measure is None
-                 else float(trust_measure(old, new)))
-        if not np.isfinite(value) or value < 0:
-            raise ValueError("trust step measure must return a finite non-negative value")
-        return value
-
     trust_radius = float(initial_trust_radius)
     smallest_trust_radius = trust_radius
     history: list[NonlinearIteration] = []
@@ -432,7 +416,6 @@ def solve_trust_region_newton(
     merit_rejections = 0
     acceptance_test_rejections = 0
     analytic_restarts = 0
-    model_screened_trials = 0
     finite_difference_jacobian_rebuilds = 0
     jacobian_refreshes = 0
     rejected_trial_line_search_factors: list[float] = []
@@ -481,7 +464,6 @@ def solve_trust_region_newton(
             merit_rejections=merit_rejections,
             acceptance_test_rejections=acceptance_test_rejections,
             analytic_restarts=analytic_restarts,
-            model_screened_trials=model_screened_trials,
             finite_difference_jacobian_rebuilds=(
                 finite_difference_jacobian_rebuilds
             ),
@@ -530,7 +512,7 @@ def solve_trust_region_newton(
                 # A valid atmosphere can lie next to a material-table or
                 # chemical-approximation boundary. Differentiate the SAME
                 # residual from the admissible side, not a substituted EOS.
-                # Ordinary forward differences remain bit-for-bit unchanged.
+                # Admissible forward probes keep the forward difference.
                 step = -step
                 trial_state = current_state.copy()
                 trial_state[column] += step
@@ -625,9 +607,21 @@ def solve_trust_region_newton(
     for iteration in range(1, maximum_iterations + 1):
         residual = evaluation.residual
         if accepted_step_converged():
-            return finished(
-                "residual-and-step-converged", True, iteration - 1
+            if not (require_measured_stationarity
+                    and trust_radius < step_tolerance):
+                return finished(
+                    "residual-and-step-converged", True, iteration - 1
+                )
+            # The last proposal was made inside a sub-tolerance radius, so
+            # its size does not measure the remaining correction. Measure it
+            # at this accepted state instead: the stationary test below
+            # certifies the fresh proposal only if it is below tolerance.
+            _LOGGER.info(
+                "Iteration %d: accepted-step test passed at trust radius "
+                "%.6g < %.6g; measuring the correction at that radius",
+                iteration, trust_radius, step_tolerance,
             )
+            trust_radius = float(step_tolerance)
         if (
             stationary_completion_iterations is not None
             and len(history) >= stationary_completion_iterations
@@ -652,7 +646,6 @@ def solve_trust_region_newton(
             )
 
         proposal_limited = False
-        proposal_model = None
         if step_builder is None:
             row_scale = np.maximum(
                 np.max(np.abs(jacobian), axis=1),
@@ -683,7 +676,6 @@ def solve_trust_region_newton(
                 if not isinstance(proposed.limited, bool):
                     raise ValueError("proposal limited flag must be boolean")
                 proposal_limited = proposed.limited
-                proposal_model = proposed.residual_model
                 proposed = proposed.direction
             step = np.asarray(
                 proposed,
@@ -693,13 +685,6 @@ def solve_trust_region_newton(
                 raise ValueError(
                     "step_builder must return a finite direction with the state shape"
                 )
-            if proposal_model is not None:
-                if not callable(proposal_model):
-                    raise ValueError("proposal residual model must be callable")
-                origin = np.asarray(proposal_model(np.zeros_like(state)), dtype=float)
-                if (origin.shape != evaluation.residual.shape or np.any(~np.isfinite(origin))
-                        or not np.allclose(origin, evaluation.residual, rtol=1e-10, atol=1e-13)):
-                    raise ValueError("proposal residual model must match the physical anchor residual")
         step_maximum = (
             float(np.max(np.abs(step)))
             if step_measure is None
@@ -792,12 +777,8 @@ def solve_trust_region_newton(
                     # Count the material update as a real iteration. A global
                     # Newton attempt is mandatory before another correction.
                     continue
-        # Keep the default arithmetic unchanged; an enlarged system can supply
-        # its own native geometry without changing physical stationarity.
-        bounded_size = (step_maximum if trust_step_measure is None
-                        else trust_size(state, state + step))
-        if bounded_size > trust_radius:
-            step *= trust_radius / bounded_size
+        if step_maximum > trust_radius:
+            step *= trust_radius / step_maximum
 
         old_state = state
         old_evaluation = evaluation
@@ -814,12 +795,6 @@ def solve_trust_region_newton(
         while factor >= minimum_line_search_factor:
             trial_state = old_state + factor * step
             try:
-                if trust_update == "model-agreement":
-                    # Nonlinear coordinates need not scale proportionally
-                    # under backtracking. Check the actual decoded trial.
-                    trial_size = trust_size(old_state, trial_state)
-                    if trial_size > trust_radius*(1+128*np.finfo(float).eps):
-                        raise RecoverableEvaluationError("trial exceeds physical trust radius")
                 if trial_projector is not None:
                     unprojected_state = trial_state
                     trial_state = np.asarray(
@@ -828,7 +803,11 @@ def solve_trust_region_newton(
                     ).copy()
                     if trial_state.shape != state.shape or np.any(~np.isfinite(trial_state)):
                         raise ValueError("trial_projector must return a finite state of the original shape")
-                    projected_size = trust_size(old_state, trial_state)
+                    projected_size = (
+                        float(np.max(abs(trial_state-old_state)))
+                        if step_measure is None
+                        else float(step_measure(old_state, trial_state))
+                    )
                     if not np.isfinite(projected_size) or projected_size < 0.:
                         raise ValueError("projected step measure must be finite and non-negative")
                     roundoff_allowance = 128.*np.finfo(float).eps*max(
@@ -836,15 +815,6 @@ def solve_trust_region_newton(
                     if (not np.array_equal(trial_state, unprojected_state)
                             and projected_size > trust_radius+roundoff_allowance):
                         raise RecoverableEvaluationError("projected trial exceeds trust radius")
-                if nonlinear_model_globalization and proposal_model is not None:
-                    prediction = np.asarray(proposal_model(trial_state-old_state), dtype=float)
-                    if prediction.shape != residual.shape or np.any(~np.isfinite(prediction)):
-                        raise ValueError("proposal residual model must return a finite state-sized vector")
-                    if merit(prediction) >= old_merit:
-                        model_screened_trials += 1
-                        _LOGGER.info("Skipped model-uphill trial (factor %.6g)", factor)
-                        factor *= 0.5
-                        continue
                 trial = evaluated(trial_state, False)
             except RecoverableEvaluationError:
                 # The proposed state is outside the caller's physical
@@ -902,17 +872,6 @@ def solve_trust_region_newton(
             if (rejected_step_handoff is not None
                     and rejected_step_handoff(state.copy(), evaluation)):
                 return finished("rejected-step-phase-handoff", False, iteration - 1)
-            if nonlinear_model_globalization and proposal_model is not None:
-                # At an unchanged physical anchor the exact analytic tangent
-                # has not become stale. Re-solving a smaller nonlinear box is
-                # different from scaling the rejected direction through a
-                # strongly curved constitutive response.
-                trust_radius *= 0.25
-                smallest_trust_radius = min(smallest_trust_radius, trust_radius)
-                if trust_radius < minimum_trust_radius:
-                    return finished("trust-region-collapsed", False, iteration - 1)
-                _LOGGER.info("Recomputing nonlinear proposal at radius %.6g", trust_radius)
-                continue
             # The backtracking evaluations have measured a true directional
             # derivative even though none of their steps lowered the merit.
             # Retain that information instead of immediately rebuilding the
@@ -952,13 +911,13 @@ def solve_trust_region_newton(
             # Large atmosphere systems deliberately disable a column-by-
             # column finite-difference Jacobian: one such fallback would
             # require a complete opacity/transfer solve for every depth
-            # point.  Previously that also made the branch above retain
-            # rejected rank-one repairs until the trust radius collapsed.
-            # A fresh analytic tangent is much cheaper and is equivalent to
-            # restarting from the last accepted atmosphere with no stale
-            # Broyden history.  Permit one such restart at each physical
-            # state; if it still fails, the ordinary trust collapse below
-            # remains the bounded failure mode.
+            # point.  Without a fresh tangent, the branch above would keep
+            # adding rejected rank-one repairs until the trust radius
+            # collapsed.  A fresh analytic tangent is much cheaper and is
+            # equivalent to restarting from the last accepted atmosphere with
+            # no stale Broyden history.  Permit one such restart at each
+            # physical state; if it still fails, the ordinary trust collapse
+            # below remains the bounded failure mode.
             if (
                 finite_difference_fallback_step is None
                 and not analytic_restart_used_at_state
@@ -1023,35 +982,19 @@ def solve_trust_region_newton(
         rejected_secant_repairs_at_state = 0
         analytic_restart_used_at_state = False
         actual_reduction = old_merit - merit(evaluation.residual)
-        linear_residual = (old_evaluation.residual + jacobian @ accepted_step
-            if proposal_model is None else np.asarray(proposal_model(accepted_step), dtype=float))
-        if linear_residual.shape != old_evaluation.residual.shape or np.any(~np.isfinite(linear_residual)):
-            raise ValueError("proposal residual model must return a finite state-sized vector")
+        linear_residual = old_evaluation.residual + jacobian @ accepted_step
+        if np.any(~np.isfinite(linear_residual)):
+            raise ValueError("linearized residual must be finite")
         predicted_reduction = old_merit - merit(linear_residual)
-        if trust_update == "model-agreement":
-            agreement = (actual_reduction / predicted_reduction
-                if predicted_reduction > 0 else None)
-        else:
-            agreement = actual_reduction / max(
-                predicted_reduction, np.finfo(np.float64).tiny
-            )
-        # In the legacy policy, backtracking has established that an accepted
-        # step lowers the nonlinear merit. A poor model ratio requests a
-        # Jacobian refresh, but does not by itself collapse the trust radius;
-        # doing both makes a systematically approximate Kantorovich block
-        # creep forward in minimum-sized steps even while every full step is
-        # successful.
-        if trust_update == "model-agreement":
-            projected = trial_projector is not None and not np.array_equal(
-                state, old_state + factor * step)
-            if agreement is None or agreement < 0.25 or factor < 0.5:
-                trust_radius = max(minimum_trust_radius, 0.5*trust_radius)
-            elif (agreement > 0.75 and factor == 1.0 and not proposal_limited
-                  and not projected and
-                  (last_step_maximum if trust_step_measure is None else trust_size(old_state, state))
-                  >= 0.9*trust_radius):
-                trust_radius = min(maximum_trust_radius, 1.5*trust_radius)
-        elif factor < 0.5:
+        agreement = actual_reduction / max(
+            predicted_reduction, np.finfo(np.float64).tiny
+        )
+        # Backtracking has established that an accepted step lowers the
+        # nonlinear merit. A poor model ratio requests a Jacobian refresh,
+        # but does not by itself collapse the trust radius; doing both makes
+        # a systematically approximate Kantorovich block creep forward in
+        # minimum-sized steps even while every full step is successful.
+        if factor < 0.5:
             trust_radius = max(minimum_trust_radius, 0.5 * trust_radius)
         elif factor == 1.0:
             # Backtracking has directly verified this direction.  Permit a
@@ -1064,22 +1007,22 @@ def solve_trust_region_newton(
         # A heavily backtracked step is still a measured, downhill secant and
         # is often the most useful information available for an approximate
         # atmosphere tangent.  The trust radius has already been reduced
-        # above.  Rebuilding solely because ``factor < 0.5`` discarded that
-        # information and made expensive opacity-aware Jacobians repeat after
+        # above.  Rebuilding solely because ``factor < 0.5`` would discard
+        # that information and repeat expensive opacity-aware Jacobians after
         # every accepted step.  Refresh on the scheduled cadence or genuinely
         # poor predicted/actual agreement; otherwise let Broyden learn from
         # the accepted nonlinear response below.
         refresh = (
             iteration % jacobian_refresh_interval == 0
-            or agreement is None or agreement < 0.1
+            or agreement < 0.1
         )
         if refresh:
             evaluation = evaluated(state, True)
             assert evaluation.jacobian is not None
             jacobian = evaluation.jacobian.copy()
             jacobian_refreshes += 1
-            # The legacy Broyden policy also retains the just-measured secant.
-            # Exact-tangent callers explicitly disable that modification.
+            # With Broyden updates the fresh tangent also absorbs the
+            # just-measured secant. Exact-tangent callers disable this.
             denominator = float(accepted_step @ accepted_step)
             if broyden_updates and denominator > np.finfo(np.float64).tiny:
                 residual_change = (
@@ -1112,7 +1055,7 @@ def solve_trust_region_newton(
             ),
             rejected_trial_evaluations=rejected_trials_this_iteration,
             model_agreement=(
-                float(agreement) if agreement is not None and np.isfinite(agreement) else None
+                float(agreement) if np.isfinite(agreement) else None
             ),
             unrestricted_maximum_step=step_maximum,
             proposal_limited=proposal_limited,

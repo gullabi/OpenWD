@@ -47,9 +47,9 @@ _MODEL_FAMILY_PHYSICS_REVISIONS = {
     # Shared metal physics revised by the 2026-09-30 DZ audit: ground-term
     # bound-free populations, 1/Z^2 Unsold radii, frequency Voigt profiles,
     # structure line identity and continuous dense-He ionization.
-    "DZ": "metal-audit-2026-09-30:hydrogen-stark-density-floor-2026-10-05:default-crii-kurucz-2026-10-08:kurucz-electron-stark-2026-10-11:si-ii-he-unified-2026-10-11:si-ii-kurucz-transitions-2026-10-12:metal-microfield-hosts-2026-10-12:default-feii-kurucz-uv-2026-10-12:neutral-trace-h-metal-widths-2026-10-12:cool-dz-release-2026-10-23:rap-absolute-grid-2026-10-23:normalized-metal-levels-2026-10-24:montreal-h-radius-ali-griem-2026-10-27:hydrogen-full-dissolution-2026-10-27:nist-asd-strong-lines-2026-11-02:cool-h-h3plus-spin-ks06-h2opacity-2026-11-10:heh-plus-kirchhoff-caii-crd-2026-11-18",
+    "DZ": "metal-audit-2026-09-30:hydrogen-stark-density-floor-2026-10-05:default-crii-kurucz-2026-10-08:kurucz-electron-stark-2026-10-11:si-ii-he-unified-2026-10-11:si-ii-kurucz-transitions-2026-10-12:metal-microfield-hosts-2026-10-12:default-feii-kurucz-uv-2026-10-12:neutral-trace-h-metal-widths-2026-10-12:cool-dz-release-2026-10-23:rap-absolute-grid-2026-10-23:normalized-metal-levels-2026-10-24:montreal-h-radius-ali-griem-2026-10-27:hydrogen-full-dissolution-2026-10-27:nist-asd-strong-lines-2026-11-02:cool-h-h3plus-spin-ks06-h2opacity-2026-11-10:heh-plus-kirchhoff-caii-crd-2026-11-18:helium-reos3-hm-excess-2026-11-29",
     "DAZ": "metal-audit-2026-09-30:hydrogen-stark-density-floor-2026-10-05:default-crii-kurucz-2026-10-08:kurucz-electron-stark-2026-10-11:barklem-neutral-h-2026-10-12:si-ii-kurucz-transitions-2026-10-12:default-feii-kurucz-uv-2026-10-12:normalized-metal-levels-2026-10-24:montreal-h-radius-ali-griem-2026-10-27:hydrogen-full-dissolution-2026-10-27:nist-asd-strong-lines-2026-11-02:cool-h-h3plus-spin-ks06-h2opacity-2026-11-10:kirchhoff-caii-crd-2026-11-18",
-    "D6": "metal-audit-2026-09-30:default-feii-kurucz-uv-2026-10-12:rap-absolute-grid-2026-10-23:normalized-metal-levels-2026-10-24:excited-parent-series-o-i-2026-10-25",
+    "D6": "metal-audit-2026-09-30:default-feii-kurucz-uv-2026-10-12:rap-absolute-grid-2026-10-23:normalized-metal-levels-2026-10-24:excited-parent-series-o-i-2026-10-25:jk-rydberg-manifold-2026-11-23:whole-column-structure-line-support-2026-11-24",
 }
 
 
@@ -218,15 +218,6 @@ class ModelData:
         )
 
     @property
-    def mg_i_b_he_density_profiles(self) -> Path:
-        """Allard et al. (2016) Mg b--He figure-vector profiles, 6000 K."""
-
-        return (
-            self.cache
-            / "metal-opacity/unified-metal-he/mgi-b-he-6000K-density.dat"
-        )
-
-    @property
     def ca_i_he_temperature_profiles(self) -> Path:
         return (
             self.cache
@@ -283,9 +274,11 @@ class ModelData:
 
     @property
     def motional_stark_table(self) -> Path:
-        """Motional Stark table of the H-alpha and H-beta components (tools/build_motional_stark_table.py)."""
+        """Prefer the Balmer table, with support for older external data roots."""
 
-        return self.cache / "motional-stark/balmer_motional_stark.npz"
+        table = self.cache / "motional-stark/balmer_motional_stark.npz"
+        legacy = table.with_name("halpha_motional_stark.npz")
+        return legacy if not table.is_file() and legacy.is_file() else table
 
     @property
     def h2_h2_cia(self) -> Path:
@@ -721,15 +714,6 @@ def load_atmosphere_checkpoint(
         metadata.pop("model_request_fingerprint", None)
         metadata.pop("equilibrium_certificate", None)
         metadata["checkpoint_changed_requires_relaxation"] = changed
-    if stored_metadata.get("experimental_h2_partition"):
-        # This loader rebuilds populations using the requested production EOS;
-        # it cannot certify an external experiment's partition function or
-        # thermodynamic derivatives. Keep the structure for explicit re-solving,
-        # but never inherit that experiment's convergence claim.
-        metadata["radiative_equilibrium_converged"] = False
-        metadata.pop("model_request_fingerprint", None)
-        metadata.pop("equilibrium_certificate", None)
-        metadata["checkpoint_chemistry_changed_requires_relaxation"] = True
     zeros = np.zeros_like(temperature)
     if composition == "hydrogen":
         state = hummer_mihalas_hydrogen_lte(

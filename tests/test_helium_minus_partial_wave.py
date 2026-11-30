@@ -17,8 +17,8 @@ def test_continuous_at_john_edge(temperature):
     below = k(np.array([EDGE * (1 - 1e-9)]), temperature, prescription="partial-wave")
     above = k(np.array([EDGE]), temperature, prescription="partial-wave")
     assert below[0] == pytest.approx(above[0], rel=1e-6)
-    # the existing automatic prescription jumps here
-    auto_below = k(np.array([EDGE * (1 - 1e-9)]), temperature)
+    # the Carbon et al. (1969) fit of the automatic prescription jumps here
+    auto_below = k(np.array([EDGE * (1 - 1e-9)]), temperature, prescription="automatic")
     if temperature <= 6000.0:
         assert auto_below[0] / above[0] > 1.05
 
@@ -26,10 +26,10 @@ def test_continuous_at_john_edge(temperature):
 def test_identical_to_automatic_where_john_or_outside_range():
     wave = np.array([0.6, 1.0, 5.0, 20.0])
     for t in (3000.0, 8000.0):
-        assert np.array_equal(k(wave, t, prescription="partial-wave"), k(wave, t))
+        assert np.array_equal(k(wave, t, prescription="partial-wave"), k(wave, t, prescription="automatic"))
     blue = np.array([0.2, 0.3, 0.45])
     for t in (12000.0, 20000.0):  # outside John's temperature range
-        assert np.array_equal(k(blue, t, prescription="partial-wave"), k(blue, t))
+        assert np.array_equal(k(blue, t, prescription="partial-wave"), k(blue, t, prescription="automatic"))
 
 
 def test_blue_shape_below_carbon_fit_and_smooth():

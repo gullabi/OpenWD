@@ -14,10 +14,9 @@ source-product identities and processing information. See the
 [data notes](examples/data/README.md) and the
 [ESO data policy](https://archive.eso.org/cms/eso-data-access-policy.html).
 
-The checkout-only cool-model research workflows additionally use the
-external HITRAN H2-He CIA table, which is not redistributed in this
-checkpoint. Follow the source attribution and data terms linked in
-[the research data instructions](research/cool_models/README.md). The bundled
+Molecular DAB/DBA models additionally use the external HITRAN H2-He CIA
+table, which is not redistributed. Follow the source attribution and data
+terms linked in [the installation guide](docs/installation.md#external-data). The bundled
 HNC cache (`src/wd_spectra/data/runtime/cool-models/`) is an OpenWD-generated
 research output, not a published reference table; its source models,
 provenance and limitations are documented alongside it.
@@ -172,6 +171,15 @@ OpenWD's BSD source-code license:
   86f265a6bad0dcfa45202153e68b5090f8e284f5caac061dd7aea0d3c0ab7384). Credit
   Hubeny and Lanz (and Lanz & Hubeny 2003, 2007 for the OSTAR2002/BSTAR2006
   grids that use it).
+- TLUSTY's BSTAR2006 model atoms for C II, N II–IV, O II–III, Si III–IV and
+  S III–IV (`tlusty-atoms/c2.dat`, `n2_32+10lev.dat`, `n3.dat`,
+  `n4_34+14lev.dat`, `o2_36+12lev.dat`, `o3_28+13lev.dat`, `si3.dat`,
+  `si4.dat`, `s3_29+12lev.dat` and `s4_33+5lev.dat`). They are copied
+  unmodified from the `data/` directory of the TLUSTY 208 distribution, carry
+  Opacity Project photoionization cross sections, and are used by the sdB metal
+  driver. Their SHA-256 checksums are pinned in
+  `tests/test_sdb_trace_photoionization.py`. Credit Hubeny and Lanz,
+  Lanz & Hubeny (2007) and the Opacity Project.
 - Tübingen Model-Atom Database (TMAD) C III--V and O III--VII structure and
   formal-synthesis atoms under `tmad-atoms/`. Credit T. Rauch and the TMAD
   contributors; the files retain their embedded authorship headers.
@@ -190,8 +198,8 @@ OpenWD has permission to redistribute the release copies of the D6
 Opacity Project/TOPbase inputs installed under
 `src/wd_spectra/data/runtime/cache/`, on the same terms as the hot-star
 inputs above. Their source URLs and SHA-256 checksums are pinned in
-`wd_spectra.d6` (`D6_TOPBASE_FILES`, `D6_TLUSTY_TOPBASE_FILES`,
-`D6_TLUSTY_RAP_FILES`). They remain scientific data from their named projects
+`wd_spectra.d6` (`SIROCCO_TOPBASE_FILES`, `TLUSTY_TOPBASE_FILES`,
+`TLUSTY_RAP_FILES`). They remain scientific data from their named projects
 and are not covered by OpenWD's BSD source-code license:
 
 - SIROCCO-distributed TOPbase C II and O II level and photoionization files
@@ -203,6 +211,17 @@ and are not covered by OpenWD's BSD source-code license:
 
 Credit the Opacity Project (Cunto et al. 1993) and the TLUSTY and SIROCCO
 distributions.
+
+## Li et al. (2021) C I transition data (warm DQ)
+
+`src/wd_spectra/data/atomic/li2021_c_i_e1.csv.xz` contains the C I E1
+transition data (gf, A and the length-velocity difference dT) of the
+supplementary Table A2 of Li, Amarsi, Papoulia, Ekman & Jönsson (2021, MNRAS
+502, 3780; arXiv:2101.09114), with each state rewritten as the corresponding
+Stout level label. The file header records the SHA-256 of the source table
+and `scripts/build_li2021_c_i_table.py` rebuilds it. These atomic data are not
+covered by OpenWD's BSD source-code license; credit the original authors in
+scientific use.
 
 ## O I excited-core multiplet strengths (D6)
 
@@ -293,11 +312,11 @@ A&A 593, A13) for Mg II; Allard & Alekseev (2014) and the Hollands et al.
 (2017) figure curves for Ca II; and Dell'Angelo et al. (2012), as presented
 in Allard et al. (2023), for Na I.
 
-The companion `mgi-b-he-6000K-density.dat`,
-`mgii-hk-he-6000K-density.dat` and `caii-hk-he-5e21-temperature.dat` contain
-figure-resolution cross sections recovered from the cited papers, with
-sources recorded in their headers. The Mg extraction scripts are included
-under `scripts/`. Credit the original authors when using these derived
+The companion `mgii-hk-he-6000K-density.dat` and
+`caii-hk-he-5e21-temperature.dat` contain figure-resolution cross sections
+recovered from the cited papers, with sources recorded in their headers. The
+tests use them as references for the computed profiles. The Mg II extraction
+script is included under `scripts/`. Credit the original authors when using these derived
 scientific data.
 
 ## Other scientific tables

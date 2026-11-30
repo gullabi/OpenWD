@@ -1,10 +1,9 @@
-"""Validated parameter and model-atom presets for PG 1159 benchmarks.
+"""Fixed composition and model-atom presets of the PG 1159 model.
 
-These constants describe accepted calculations, rather than exposing the
-many one-off sensitivity settings used while developing the PG 1159 solver.
-Keeping the target, composition, and rate-atom sizes together prevents a
-saved population checkpoint from being restored with a subtly different
-atom.
+:data:`PG1424_PUBLISHED_MASS_FRACTIONS` is the default composition of
+:class:`~wd_spectra.PG1159Config`.  The C/O term-atom sizes and the
+structural line-velocity stencil are used by :mod:`wd_spectra._pg1159_builder`
+for every PG 1159 model.
 """
 
 from __future__ import annotations
@@ -16,9 +15,9 @@ from typing import Final, Mapping
 # Opacity-sampled velocity stencil used only by the expensive He/C/O
 # structural transfer.  The final displayed spectrum uses its independent
 # fine wavelength grid.  This retains the thermal core and representative
-# inner/far-wing samples while avoiding the old 17-point stencil on every
-# one of several thousand formal metal components.
-PG1424_STRUCTURE_LINE_VELOCITY_SAMPLES_KMS: Final[tuple[float, ...]] = (
+# inner/far-wing samples without a dense stencil on every one of several
+# thousand formal metal components.
+PG1159_STRUCTURE_LINE_VELOCITY_SAMPLES_KMS: Final[tuple[float, ...]] = (
     -600.0,
     -150.0,
     -40.0,
@@ -49,7 +48,7 @@ PG1424_PUBLISHED_MASS_FRACTIONS: Final[Mapping[str, float]] = MappingProxyType(
 )
 
 # Charge is zero based: charge 2 is C III/O III, charge 5 is O VI, etc.
-PG1424_BEST_LINE_ATOM_COUNTS: Final[Mapping[str, Mapping[int, int]]] = (
+PG1159_BEST_LINE_ATOM_COUNTS: Final[Mapping[str, Mapping[int, int]]] = (
     MappingProxyType(
         {
             # The public file has 105 apparent C III entries only if its eight
@@ -57,12 +56,14 @@ PG1424_BEST_LINE_ATOM_COUNTS: Final[Mapping[str, Mapping[int, int]]] = (
             # incorrectly promoted as ordinary
             # bound levels.  TMAP eliminates those LTE states from the rate
             # equations (Werner et al. 2003, Sect. 3.2), leaving 97 usable
-            # explicit public terms versus the historical 133.  All 745 RBB
-            # records remain available to the formal line representation.
+            # explicit public terms.  All 745 RBB records remain available to
+            # the formal line representation.
             "C": MappingProxyType({2: 97, 3: 54, 4: 1}),
-            # Fourteen explicit O VI terms are intentional.  The historical
-            # nine-term count leaves the public n=5 formal levels attached to
-            # an O VII LTE reservoir and creates false FUV emission.
+            # At least fourteen explicit O VI terms are needed: nine terms
+            # leave the public n=5 formal levels attached to an O VII LTE
+            # reservoir and create false FUV emission.  The production
+            # builder then expands O VI to the 54 terms of
+            # pg1159_oxygen.EXTENDED_OVI_LEVELS_PER_CHARGE.
             "O": MappingProxyType({2: 47, 3: 83, 4: 105, 5: 14, 6: 1}),
         }
     )

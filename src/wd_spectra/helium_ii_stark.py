@@ -16,12 +16,6 @@ FloatArray = NDArray[np.float64]
 ThermodynamicInterpolation = Literal[
     "synspec-quadratic", "log-bilinear", "series-adaptive"
 ]
-HELIUM_II_STARK_URL = (
-    "https://tlusty.oca.eu/tlusty/Synspec49/data/he2prf.dat"
-)
-HELIUM_II_STARK_SHA256 = (
-    "e015e448be5b7448d498571f9475a8e6c6cbf32fcac36ef0369d8831afb3199f"
-)
 # Multiplier of the asymptotic Holtsmark wing in SYNSPEC's ``STARKA``.  Its
 # empirical core terms (``SAC`` and ``F2``) carry the same factor, and only
 # ``FAC = 2`` (the value SYNSPEC uses for hydrogen) gives a unit-area profile.

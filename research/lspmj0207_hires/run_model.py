@@ -30,8 +30,6 @@ parser.add_argument("--structure-lines", type=int, default=None,
 parser.add_argument("--formal-lines", type=int, default=None,
                     help="DAZConfig.formal_maximum_metal_lines (default 20,000)")
 parser.add_argument("--with-sr", action="store_true", help="include Sr at the paper abundance")
-parser.add_argument("--strong-line-data", default="nist-asd", choices=["stout", "nist-asd"],
-                    help="DAZConfig.strong_line_atomic_data")
 args = parser.parse_args()
 
 os.environ["OPENWD_NUM_THREADS"] = args.threads
@@ -68,12 +66,10 @@ def main():
         np.arange(3000.0, 9000.0, 0.02)])
     abundances = dict(ABUNDANCES, **({"Sr": SR} if args.with_sr else {}))
     config = DAZConfig(effective_temperature=TEFF, logg=LOGG, abundances=abundances, quality=args.quality,
-                       strong_line_atomic_data=args.strong_line_data,
                        structure_maximum_metal_lines=args.structure_lines,
                        formal_maximum_metal_lines=args.formal_lines)
     inputs = {"object": "LSPM J0207+3331", "teff": TEFF, "logg": LOGG, "host": "H",
               "abundances_log_n_z_over_n_h": abundances, "omitted": ({} if args.with_sr else {"Sr": SR}),
-              "strong_line_atomic_data": args.strong_line_data,
               "source": "Le Bourdais & Dufour (2025), arXiv:2510.08676, Tables 2-3",
               "quality": args.quality, "structure_maximum_metal_lines": args.structure_lines,
               "formal_maximum_metal_lines": args.formal_lines, "openwd_version": wd_spectra.__version__,

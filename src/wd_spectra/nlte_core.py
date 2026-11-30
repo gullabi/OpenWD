@@ -1,9 +1,10 @@
 """Species-independent interfaces for non-LTE atmosphere calculations.
 
 The rate equations remain species specific, but the atmosphere iteration only
-needs their total true absorption, emissivity, and scattering coefficients.
-Keeping that boundary small lets the same radiative-equilibrium driver host a
-hydrogen atom now and He/metal model atoms later.
+needs their total true absorption, emissivity, and scattering coefficients
+(:class:`NLTETransferCoefficients`).  The H, He and metal model atoms of the
+DO/DAO, sdB and PG 1159 models share this boundary, the error type for an
+inadmissible population solution, and a per-atmosphere coefficient cache.
 """
 
 from __future__ import annotations

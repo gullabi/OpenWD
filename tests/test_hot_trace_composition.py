@@ -107,7 +107,7 @@ def test_iron_group_lte_opacity_obeys_kirchhoff():
 
 
 def test_population_restart_restores_all_saved_elements(tmp_path):
-    from explore_hot_trace import load_guesses
+    from g191b2b_sensitivity_runs import load_guesses
     saved={}
     for element in ('C','Si','N','O','Al','P','S','Ni'):
         saved[element+'_level_key']=np.array([(element,3,1),(element,4,1)])

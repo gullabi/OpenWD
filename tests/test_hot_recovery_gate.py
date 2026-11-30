@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from wd_spectra._hot_recovery import ProjectedThermalPopulationCorrection
-from wd_spectra._hot_recovery import RejectedDirectionFallback
+from wd_spectra._hot_recovery import RejectedDirectionRecovery
 from wd_spectra.nonlinear import NonlinearEvaluation, NonlinearProposal, solve_trust_region_newton
 
 
@@ -26,7 +26,8 @@ def test_clean_newton_path_is_bit_identical_and_does_not_do_extra_physics():
     original = solve_trust_region_newton(np.zeros(2), evaluate, step_builder=direction, **options())
     original_calls = calls.copy()
     calls.clear()
-    gate = RejectedDirectionFallback(ProjectedThermalPopulationCorrection(evaluate, direction, 1e-10))
+    gate = RejectedDirectionRecovery(ProjectedThermalPopulationCorrection(evaluate, direction, 1e-10),
+                                     SimpleNamespace(jacobian_key=None))
     candidate = solve_trust_region_newton(np.zeros(2), evaluate,
         step_builder=gate.direction, iteration_correction=gate.correction,
         trial_projector=gate.project, rejected_step_handoff=gate.rejected, **options())
@@ -42,13 +43,16 @@ def test_clean_newton_path_is_bit_identical_and_does_not_do_extra_physics():
 
 
 def test_two_rejections_activate_recovery_without_certifying_the_material_step():
+    equations = SimpleNamespace(jacobian_key=None)
     def evaluate(x, jacobian):
         t, p = x
+        if jacobian:
+            equations.jacobian_key = x.tobytes()
         return NonlinearEvaluation(np.array([1e-8*(t-1.), p-10*t*t]),
             np.array([[1e-8, 0.], [-20*t, 1.]]) if jacobian else None,
             (SimpleNamespace(n_depth=1), None, {'nlte_continuation_fraction': 1.}))
     proposals = ProjectedThermalPopulationCorrection(evaluate, direction, 1e-10)
-    gate = RejectedDirectionFallback(proposals)
+    gate = RejectedDirectionRecovery(proposals, equations)
     kwargs = options()
     kwargs['maximum_iterations'] = 4
     result = solve_trust_region_newton(np.zeros(2), evaluate,

@@ -1,17 +1,23 @@
 """Motional Stark kernel of the H-alpha and H-beta Zeeman components (balmer_line_broadening="motional")."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
+from wd_spectra import DAHConfig
 from wd_spectra._compat import trapezoid
 from wd_spectra.atmosphere import gray_hydrogen_atmosphere
-from wd_spectra.constants import LIGHT_SPEED
+from wd_spectra.constants import BOLTZMANN, HYDROGEN_MASS, LIGHT_SPEED
 from wd_spectra.magnetic import (
-    BalmerLineTemplate, _kurucz_griem_templates, _motional_stark_template, h2db_balmer_manifolds,
-    motional_stark_profile, motional_stark_shift_hz,
+    BalmerLineTemplate, _kurucz_griem_templates, _motional_stark_template, _translated_profile,
+    h2db_balmer_manifolds, motional_stark_profile, motional_stark_shift_hz,
 )
-from wd_spectra.magnetic_atomic import read_h2db_transition_database, read_motional_stark_table
-from wd_spectra.models.common import ModelData
+from wd_spectra.magnetic_atomic import (
+    MotionalStarkTable, read_h2db_transition_database, read_motional_stark_table,
+)
+from wd_spectra.models.common import AtmosphereConvergenceWarning, ModelData
+from wd_spectra.models.dah import compute_dah
 from wd_spectra.opacity import BALMER_LINES
 
 
@@ -57,6 +63,64 @@ def test_stationary_pi_component_shift():
     assert 5829.7**2 * shift / LIGHT_SPEED * 1e-8 == pytest.approx(7.0, abs=.05)
 
 
+def test_motional_lookup_keeps_finite_knots_beside_flagged_nodes():
+    label = (0, 1, 2, 0, -1, 2)
+    table = MotionalStarkTable(
+        np.array([100., 105., 110., 115.]), {label: np.array([4., np.nan, 8., 10.])},
+    )
+    assert table.delta_alpha_at(label, 100.) == 4.
+    assert np.isnan(table.delta_alpha_at(label, 102.5))
+    assert np.isnan(table.delta_alpha_at(label, 105.))
+    assert table.delta_alpha_at(label, 112.5) == 9.
+    assert table.delta_alpha_at(label, 115.) == 10.
+
+
+def test_motional_table_keeps_weak_h2db_cell_on_analytic_triplet():
+    db, table = _data()
+    atmosphere = gray_hydrogen_atmosphere(18_000., 8., n_depth=4)
+    wave = np.linspace(6560., 6568., 65)
+    templates = _kurucz_griem_templates(atmosphere, 3, True)
+    # A positive field below the table floor can occur in a strong-field map.
+    baseline = h2db_balmer_manifolds(
+        atmosphere, wave, .01, db, templates=templates, maximum_upper_level=3, dispersion=True,
+    )
+    motional = h2db_balmer_manifolds(
+        atmosphere, wave, .01, db, templates=templates, maximum_upper_level=3, dispersion=True,
+        motional_stark_table=table,
+    )
+    for plain, actual in zip(baseline, motional):
+        for q in ("minus", "pi", "plus"):
+            np.testing.assert_array_equal(getattr(actual, q), getattr(plain, q))
+
+
+@pytest.mark.parametrize("scale", [1., 2.])
+def test_broad_red_motional_component_survives_in_physical_frequency(scale):
+    db, table = _data()
+    atmosphere = gray_hydrogen_atmosphere(18_000., 8., n_depth=12)
+    field = 450.
+    components = db.balmer_components(3, BALMER_LINES[0].wavelength_vacuum_angstrom,
+                                     field, atmosphere.temperature)
+    label = (0, 1, 2, -1, 1, 2)
+    i = next(i for i, row in enumerate(components.labels) if tuple(row) == label)
+    center = LIGHT_SPEED / (components.wavelength_angstrom[i] * 1e-8)
+    shift = scale * motional_stark_shift_hz(table.delta_alpha_at(label, field),
+                                           field, atmosphere.temperature)
+    template = _kurucz_griem_templates(atmosphere, 3, False)[3]
+    kernel = _motional_stark_template(template, center, shift, atmosphere.temperature, True)
+    assert np.all(np.isfinite(kernel.wavelength_angstrom))
+    assert kernel.wavelength_angstrom[0] > 0.
+    assert np.all(np.diff(kernel.wavelength_angstrom) > 0.)
+    assert np.all(np.isfinite(kernel.dispersion))
+    sigma = center * np.sqrt(BOLTZMANN * atmosphere.temperature / HYDROGEN_MASS) / LIGHT_SPEED
+    frequency = np.unique(np.concatenate((
+        center * np.geomspace(1.e-6, 4., 16_001),
+        center + np.linspace(-12. * sigma.max(), 12. * sigma.max(), 3001),
+    )))
+    sample = _translated_profile(kernel, LIGHT_SPEED / frequency[::-1] / 1.e-8, 0.)[::-1]
+    assert np.all(sample[np.searchsorted(frequency, center)] > 0.)
+    np.testing.assert_allclose(trapezoid(sample, frequency, axis=0), template.strength, rtol=1.e-3)
+
+
 @pytest.mark.parametrize("scale", [1., 0.])
 def test_motional_kernel_conserves_line_strength(scale):
     db, table = _data()
@@ -80,7 +144,7 @@ def test_motional_kernel_conserves_line_strength(scale):
 def test_motional_dispersion_is_the_hilbert_partner_of_its_absorption():
     # On a disk the V/I of narrow lines comes from their dispersion wing, so the
     # kernel's partner must hold far from the line, not only in its core.
-    from wd_spectra.magnetic import _motional_stark_template, _translated_profile, frequency_hilbert_dispersion
+    from wd_spectra.magnetic import frequency_hilbert_dispersion
 
     _, table = _data()
     atm = gray_hydrogen_atmosphere(18000., 8., n_depth=4)
@@ -89,7 +153,7 @@ def test_motional_dispersion_is_the_hilbert_partner_of_its_absorption():
     # sigma- 2s0-3d-1 and pi 2s0-3p0 at 280 MG; the sign flip checks a blue (Delta alpha < 0) wing.
     for label, sign in (((0, 1, 2, -1, 1, 2), 1.), ((0, 1, 2, 0, -1, 2), -1.)):
         shift = sign * motional_stark_shift_hz(table.delta_alpha_at(label, 280.), 280., atm.temperature)
-        kernel = _motional_stark_template(template, rest, rest, shift, atm.temperature, True)
+        kernel = _motional_stark_template(template, rest, shift, atm.temperature, True)
         wave = np.unique(np.concatenate((kernel.wavelength_angstrom, np.geomspace(3000., 12000., 2000))))
         numeric = frequency_hilbert_dispersion(wave, _translated_profile(kernel, wave, 0.))
         phase = _translated_profile(kernel, wave, 0., kernel.dispersion)
@@ -160,7 +224,7 @@ def test_exact_profile_keeps_narrow_structure_far_from_the_line():
     knots, cumulative = table.profile_at(label, field, temperature)
     nu0 = LIGHT_SPEED / (lam0 * 1e-8)
     template = BalmerLineTemplate(np.array([lam0]), np.zeros((1, 1)), None, np.ones(1))
-    kernel = _motional_stark_template(template, nu0, nu0, None, temperature, True, (knots, cumulative))
+    kernel = _motional_stark_template(template, nu0, None, temperature, True, (knots, cumulative))
     detuning = nu0 - LIGHT_SPEED / (kernel.wavelength_angstrom * 1e-8)  # positive towards the red
     order = np.argsort(detuning)
     d, opacity = detuning[order], kernel.mass_absorption_coefficient[order, 0]
@@ -185,3 +249,68 @@ def test_exact_profiles_with_dispersion_at_98_megagauss():
     manifolds = h2db_balmer_manifolds(atmosphere, wave, 98., db, templates=templates, maximum_upper_level=4,
                                       dispersion=True, motional_stark_table=table)
     assert all(np.all(np.isfinite(getattr(m, q))) for m in manifolds for q in ("minus", "pi", "plus"))
+
+
+def test_legacy_halpha_table_is_selected_and_read(tmp_path):
+    data = ModelData(tmp_path)
+    updated = data.motional_stark_table
+    updated.parent.mkdir(parents=True)
+    legacy = updated.with_name("halpha_motional_stark.npz")
+    label = (0, 1, 2, -1, 1, 2)
+    np.savez(legacy, field_megagauss=[100.0, 110.0], labels=[label], delta_alpha=[[2.0, 4.0]])
+
+    assert data.motional_stark_table == legacy
+    table = read_motional_stark_table(data.motional_stark_table)
+    assert table.delta_alpha_at(label, 105.0) == 3.0
+    assert table.profile_at(label, 105.0, np.array([17_000.0])) is None
+
+    updated.touch()
+    assert data.motional_stark_table == updated
+
+
+def test_zero_motional_scale_uses_unperturbed_strengths():
+    db, table = _data()
+    field = 155.0
+    label = (0, 1, 2, -1, 1, 4)
+    atmosphere = gray_hydrogen_atmosphere(17_000.0, 8.0, n_depth=8)
+    templates = _kurucz_griem_templates(atmosphere, 4, False)
+    wavelength = np.arange(4135.0, 4144.01, 0.05)
+    knots, shares = table.profiles[label]
+    # Changing a valid exact profile's area must leave the zero-scale limit alone.
+    stronger = replace(table, profiles={**table.profiles, label: (knots, 2.0 * shares)})
+    for scale in (0.0, 0.5):
+        spectra = [h2db_balmer_manifolds(
+            atmosphere, wavelength, field, db, templates=templates, maximum_upper_level=4,
+            motional_stark_table=model, motional_scale=scale,
+        ).minus for model in (table, stronger)]
+        if scale == 0.0:
+            np.testing.assert_array_equal(*spectra)
+        else:
+            assert np.max(np.abs(spectra[1] - spectra[0])) > 1e-3 * np.max(spectra[0])
+
+
+def test_stokes_spectrum_is_continuous_across_a_motional_kernel_transition():
+    # At 410 MG Hbeta 2s0-4d0 changes from second order to a tabulated profile.
+    config = DAHConfig(
+        effective_temperature=17_000.0, logg=8.0, field_angle_deg=45.0,
+        include_rwa_photoionization=False, include_magnetic_eos=False,
+        balmer_line_broadening="motional", polarized_transfer="full-stokes-iquv", return_stokes=True,
+    )
+    atmosphere = gray_hydrogen_atmosphere(17_000.0, 8.0, n_depth=24)
+    wavelength = np.arange(4260.0, 4330.01, 1.0)
+    spectra = []
+    for field in (409.9999, 410.0, 410.0001):
+        with pytest.warns(AtmosphereConvergenceWarning):
+            result = compute_dah(
+                replace(config, magnetic_field_megagauss=field), wavelength,
+                initial_atmosphere=atmosphere, relax_atmosphere=False,
+            )
+        spectra.append(result.spectrum)
+
+    center = spectra[1]
+    for spectrum in (spectra[0], spectra[2]):
+        np.testing.assert_allclose(spectrum.surface_flux_lambda, center.surface_flux_lambda, rtol=2e-6)
+        np.testing.assert_allclose(
+            spectrum.surface_flux_v_lambda / spectrum.surface_flux_lambda,
+            center.surface_flux_v_lambda / center.surface_flux_lambda, rtol=0.0, atol=2e-7,
+        )

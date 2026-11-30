@@ -36,10 +36,11 @@ def integrated_radiative_cell_energy_state_response(
     The final node imposes a transfer boundary, so the energy tangent has
     N-1 rows. Wavelength chunking bounds memory, including for scattering.
 
-    This observational response does not choose atmosphere equations or
-    alter the current field. The non-scattering limit uses the same coupled
-    tangent with zero scattering fraction; the default fast production flux
-    tangent need not call this experimental local-energy path.
+    This response does not choose atmosphere equations or alter the current
+    field. The non-scattering limit uses the same coupled tangent with zero
+    scattering fraction. The structure solver calls it only when local-energy
+    equations or the direct energy tangent are active; flux-only solves use
+    the cheaper flux tangent.
     """
     from .radiative_transfer import integrated_coherent_scattering_feautrier_state_response
 

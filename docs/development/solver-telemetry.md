@@ -37,6 +37,17 @@ phase change cannot call an oversized temperature correction a zero-step
 success. To force a new stationarity measurement from a supplied state, use
 `allow_initial_convergence=False`.
 
+The certificate counts the temperature correction as measured only if the
+final trust radius is at least the temperature tolerance. The local-energy
+completion solves therefore pass `require_measured_stationarity=True`
+whenever the tolerance is within the maximum trust radius. If
+the last accepted step passes its tests while the trust radius is smaller,
+the solver does not stop. It raises the radius to the tolerance and computes
+a new proposal at the accepted state. It stops with
+`stationary-residual-converged` only if that proposal is below the
+tolerance. Otherwise the Newton iteration continues. Stops at a radius of at
+least the tolerance do not change.
+
 ## Segments and work counts
 
 `nonlinear_solver_segments` has one record for each conditioning, formal-flux
@@ -79,8 +90,7 @@ temperature representation the final state uses.
 ## Live callbacks
 
 `maximum_flux_residual_depth_index` gives the depth of the largest flux
-error. `maximum_correction_depth_index` is an older alias of the same value.
-It does **not** give the depth of the largest temperature correction.
+error. It does **not** give the depth of the largest temperature correction.
 
 ## Local energy
 
@@ -145,23 +155,27 @@ check, the helium-family drivers can extend their lower mesh.
 
 ## Preconditioner flux handoff
 
-`solve_adaptive_lte_structure` has the option
-`use_preconditioner_flux_handoff` (default `True`). The convective-gradient
-preconditioner then ends early when two accepted Newton updates balance the
-total flux but not the local energy. The formal-flux phase continues from that
-state. The diagnostics are in `convective_preconditioner_flux_handoff`. The
+When local energy enforcement follows it, the convective-gradient
+preconditioner of `solve_adaptive_lte_structure` ends early once two
+consecutive accepted Newton updates balance the total flux but not the local
+energy. The formal-flux phase continues from that state. The diagnostics are
+in `convective_preconditioner_flux_handoff`; `inactive_reason` says why a
+solve did not use the handoff. The handoff never certifies equilibrium. The
 [archived record](history/preconditioner-handoff-2026-10-09.md) gives the
 evidence.
 
-## Convective trial correction (off by default)
+## ML2 onset proposals (column-mass DB)
 
-`use_convective_trial_correction=True` changes a trial state whose local ML2
-flux is larger than the stellar flux. The correction uses the frozen local ML2
-coefficients. The solver then computes the EOS, opacity, transfer and
-convective flux again before it accepts the step. The correction is not
-validated where the radiative flux points inward.
-`convective_trial_correction_enabled` and
-`convective_trial_correction_proposals` record its use.
+`use_ml2_onset_proposals=True` (set by `compute_db` for column-mass cells)
+changes the local-energy completion direction after the solver has measured a
+failure of its linear model: a rejected direction, or an accepted step with a
+line-search factor below one half. The anchor's all-depth flux must already
+be within the flux tolerance. The proposal solves the dense workflow's cheap
+energy model, with exact ML2 algebra in the signed element velocity and
+linearized transfer. It is marked limited, so it never certifies
+stationarity. `ml2_onset_proposal` records the proposals, their reasons,
+inner solver status and model residuals, and the failures it declined
+because the flux was not yet balanced.
 
 ## Progress output
 

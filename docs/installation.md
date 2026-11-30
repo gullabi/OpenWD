@@ -90,7 +90,7 @@ It does not change the physics or the numerical settings.
 ### Bundled data
 
 The package includes the data that all model classes need, in
-`src/wd_spectra/data` (about 230 MB). This includes:
+`src/wd_spectra/data` (about 250 MB). This includes:
 
 - hydrogen and helium line-profile tables (Tremblay, Allard, Beauchamp,
   TLUSTY/SYNSPEC),
@@ -142,6 +142,14 @@ Install the file:
    The configuration field has priority. Then `run_model` uses the
    `research_data` argument, then `OPENWD_RESEARCH_DATA`, then the package
    data directory.
+
+4. Optionally, check the installed copy. This command checks the file in
+   `OPENWD_RESEARCH_DATA`, or in the package data directory if the variable
+   is not set:
+
+   ```bash
+   python -m wd_spectra._cool.molecular_dab_data
+   ```
 
 OpenWD does not redistribute this file. When you use it, follow the HITRAN
 citation policy and cite the Abel et al. H2-He calculations. See the

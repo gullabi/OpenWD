@@ -4,13 +4,14 @@ import numpy as np
 import pytest
 
 import wd_spectra._hot_recovery as recovery
-from wd_spectra._hot_recovery import RejectedDirectionFallback, ThermalBranchRestart
+from wd_spectra._hot_recovery import RejectedDirectionRecovery, ThermalBranchRestart
 from wd_spectra.nonlinear import RecoverableEvaluationError
 
 
 def _fallback(candidate, *, allowed=True):
     proposals = SimpleNamespace(branch_candidate=candidate, correction=lambda *a: 'proposal')
-    fallback = RejectedDirectionFallback(proposals, branch_restart=allowed)
+    fallback = RejectedDirectionRecovery(proposals, SimpleNamespace(jacobian_key=None),
+                                         branch_restart=allowed)
     fallback.rejected(None, None)
     fallback.rejected(None, None)
     assert fallback.active
@@ -40,7 +41,8 @@ def test_without_permission_or_candidate_the_correction_proceeds():
 
 def test_dormant_recovery_neither_corrects_nor_restarts():
     proposals = SimpleNamespace(branch_candidate=(np.zeros(3), 0, np.ones(3)))
-    fallback = RejectedDirectionFallback(proposals, branch_restart=True)
+    fallback = RejectedDirectionRecovery(proposals, SimpleNamespace(jacobian_key=None),
+                                         branch_restart=True)
     assert fallback.correction(np.zeros(3), None) is None
     assert not fallback.rejected(np.zeros(3), None)
 

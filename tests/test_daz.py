@@ -27,9 +27,6 @@ def wiring(monkeypatch):
     monkeypatch.setattr(
         daz, "atomic_database_with_kurucz_electron_stark", lambda database: database
     )
-    monkeypatch.setattr(
-        daz, "augment_silicon_ii_kurucz_transitions", lambda database: database
-    )
     # The default NIST strong-line replacement also passes the stub through.
     monkeypatch.setattr(
         daz, "read_nist_asd_strong_atomic_database", lambda paths, database, **k: database
@@ -56,11 +53,10 @@ def test_default_and_automatic_selection_do_not_use_a_helium_host(monkeypatch):
         "wd_spectra.models.selection._helium_probe",
         lambda *a: pytest.fail("helium probe"),
     )
-    assert DAZConfig().strong_line_atomic_data == "nist-asd"
     assert DAZConfig().metal_neutral_h_broadening == "barklem"
     assert DAZConfig().abundances["Ca"] == -6.58
     assert select_physics(DAZConfig()).workflow == "daz"
-    assert not select_physics(DAZConfig()).experimental
+    assert not select_physics(DAZConfig()).in_development
 
 
 def test_metals_and_hydrogen_chemistry_are_shared_by_structure_and_spectrum(wiring):
@@ -151,7 +147,6 @@ def test_automatic_daz_rejects_checkpoint(tmp_path):
         {"abundances": {"Ca": np.nan}},
         {"abundances": {"He": -1}},
         {"metal_neutral_h_broadening": "bad"},
-        {"strong_line_atomic_data": "bad"},
         {"ca_ii_resonance_source": "bad"},
         {"lyman_profile_source": "bad"},
         {"maximum_metal_charge": 0},

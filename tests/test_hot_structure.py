@@ -296,10 +296,14 @@ def test_completed_anchor_reuses_transfer_and_same_radiation_se_candidate(atom, 
     monkeypatch.setattr(hydrogen, 'solve_multilevel_hydrogen_statistical_equilibrium', hydrogen_solve)
     for reuse in (False, True):
         equations = HotEquations(a, model, np.geomspace(25., 100000., 80),
-                                 fixed_temperature=True, reuse_accepted_state=reuse)
+                                 fixed_temperature=True)
         x = equations.initial_state()
         x += np.linspace(-.015, .015, len(x))
         counts.update(transfer=0, hydrogen_state=0, hydrogen_rate=0)
+        if not reuse:
+            # Without the accepted bundle the Jacobian rebuilds its anchor.
+            equations.residual(x)
+            equations.last_physics = None
         result = equations.evaluate(x, True)
         assert counts == {"transfer": 1 if reuse else 2,
                           "hydrogen_state": 1 if reuse else 2, "hydrogen_rate": 1}
@@ -313,6 +317,9 @@ def test_completed_anchor_reuses_transfer_and_same_radiation_se_candidate(atom, 
         changed = x.copy()
         changed[0] += .002
         counts.update(transfer=0, hydrogen_state=0, hydrogen_rate=0)
+        if not reuse:
+            equations.residual(changed)
+            equations.last_physics = None
         refreshed = equations.evaluate(changed, True)
         assert counts["transfer"] == (1 if reuse else 2)
         assert not np.array_equal(refreshed.residual, result.residual)
@@ -392,10 +399,3 @@ def test_probe_override_cannot_replace_or_hit_canonical_evaluation(atom,before,o
     assert not np.array_equal(probe.residual,canonical.residual)
 
 
-
-def test_reference_switch_does_not_retain_unused_transfer_bundle(atom):
-    a=gray_helium_atmosphere(60000.,8.,n_depth=3)
-    equations=HotEquations(a,atom,np.geomspace(25.,100000.,80),reuse_accepted_state=False)
-    x=equations.initial_state()
-    equations.residual(x)
-    assert equations.last_physics is None

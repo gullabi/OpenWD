@@ -27,14 +27,13 @@ def test_all_flux_paths_and_tangent_retain_small_nonzero_convection(monkeypatch)
     coefficients = (adiabatic, loss, coefficient)
     monkeypatch.setattr(convection, "_ml2_local_coefficients_from_thermodynamics",
                         lambda *args: coefficients)
-    monkeypatch.setattr(convection, "_ml2_local_coefficients", lambda *args: coefficients)
     atmosphere = SimpleNamespace(temperature=np.array([5000.]))
     gradient = np.array([.401])
     excess = gradient - adiabatic
     contrast, root = convection._ml2_contrast_and_root(excess, loss)
     expected = coefficient * contrast**3
     assert expected[0] > 0.
-    # Demonstrate the old subtraction loses the entire root in this limit.
+    # The direct subtraction loses the entire root in this limit.
     np.testing.assert_array_equal(np.sqrt(.25*loss**2+excess)-.5*loss, [0.])
     kwargs = dict(specific_heat_constant_pressure=np.ones(1),
                   density_temperature_derivative=np.ones(1),
@@ -43,9 +42,7 @@ def test_all_flux_paths_and_tangent_retain_small_nonzero_convection(monkeypatch)
         atmosphere, np.ones(1), gradient, **kwargs)
     derivative = convection.ml2_convective_flux_gradient_derivative_from_thermodynamics(
         atmosphere, np.ones(1), gradient, **kwargs)
-    other_flux = convection.ml2_convective_flux_for_gradient(atmosphere, np.ones(1), gradient)
     np.testing.assert_allclose(flux, expected, rtol=2e-15)
-    np.testing.assert_array_equal(other_flux, flux)
     np.testing.assert_allclose(derivative, 3*coefficient*contrast**2/(2*root), rtol=2e-15)
     step = 1e-7
     plus = convection.ml2_convective_flux_for_gradient_from_thermodynamics(

@@ -44,7 +44,6 @@ from .molecules import (
     molecular_hydrogen_ion_photoabsorption_cross_section,
     molecular_hydrogen_photoabsorption_cross_section,
 )
-from .hydrogen_self import BarklemSelfBroadeningTable
 from .gaunt import (
     hydrogen_bound_free_gaunt_factor,
     hydrogen_free_free_gaunt_factor,
@@ -62,7 +61,7 @@ except ImportError:  # pragma: no cover - exercised in source-only installs
 
 if TYPE_CHECKING:
     from .quasimolecular import (
-        AllardNeutralLymanAlphaTable,
+        AllardHydrogenLineTable,
         AllardUnifiedLymanTable,
     )
 
@@ -657,17 +656,6 @@ _BALMER_SELF_BROADENING = {
     5: (4208.0, 0.380, 7.7),
 }
 
-# Allard, Kielkopf, Cayrel & van 't Veer-Menneret (2008), A&A 480,
-# 581, Table 2.  These are the thermally averaged total Halpha HWHM per
-# neutral-H perturber in 1e-8 rad s^-1 cm^3.  Unlike the mean-collision-speed
-# column of that table, the values below perform the required Maxwellian
-# velocity average.  The published calculation covers 3000--12000 K.
-_ALLARD_2008_HALPHA_TEMPERATURE_K = np.arange(3_000.0, 12_000.1, 1_000.0)
-_ALLARD_2008_HALPHA_ANGULAR_HWHM_PER_PERTURBER = 1.0e-8 * np.asarray(
-    [4.03, 4.14, 4.21, 4.26, 4.30, 4.35, 4.40, 4.43, 4.45, 4.49],
-    dtype=np.float64,
-)
-
 # Classic Ali--Griem resonant-dipole fallback for Balmer members above Hgamma,
 # where the Barklem, Piskunov & O'Mara calculations are unavailable.  In cgs,
 # C3(1,n) = 2.015e7 f(1,n) / nu(1,n), and the angular damping constant of a
@@ -684,7 +672,6 @@ _HELIUM_STATIC_POLARIZABILITY_A3 = 0.204_956
 _CAUCHY_QUADRATURE_NODES, _CAUCHY_QUADRATURE_WEIGHTS = (
     np.polynomial.legendre.leggauss(128)
 )
-_CAUCHY_QUADRATURE_BLOCK_SIZE = 16
 # Longest angle interval of the Stark-split Cauchy quadrature.  Fixed interior
 # breaks keep the smooth Lorentz-core part of the integral resolved
 # when the Stark-table breaks crowd towards the cusp.
@@ -1038,67 +1025,6 @@ def _lorentz_convolved_stark_profile(
     return profile
 
 
-def _tabulated_convolved_stark_profile(
-    stark_line: object,
-    wavelength_angstrom: FloatArray,
-    line_center_angstrom: float,
-    temperature: float,
-    electron_density: float,
-    kernel_offset_angstrom: FloatArray,
-    kernel_profile_per_angstrom: FloatArray,
-) -> FloatArray:
-    """Convolve a Stark profile with one normalized tabulated kernel."""
-
-    if (
-        kernel_offset_angstrom.ndim != 1
-        or kernel_profile_per_angstrom.shape != kernel_offset_angstrom.shape
-        or kernel_offset_angstrom.size < 3
-        or np.any(np.diff(kernel_offset_angstrom) <= 0.0)
-        or np.any(kernel_profile_per_angstrom < 0.0)
-    ):
-        raise ValueError("invalid tabulated self-broadening kernel")
-    integration_weight = np.empty_like(kernel_offset_angstrom)
-    integration_weight[0] = 0.5 * (
-        kernel_offset_angstrom[1] - kernel_offset_angstrom[0]
-    )
-    integration_weight[-1] = 0.5 * (
-        kernel_offset_angstrom[-1] - kernel_offset_angstrom[-2]
-    )
-    integration_weight[1:-1] = 0.5 * (
-        kernel_offset_angstrom[2:] - kernel_offset_angstrom[:-2]
-    )
-    integration_weight *= kernel_profile_per_angstrom
-    normalization = float(np.sum(integration_weight))
-    if not np.isfinite(normalization) or normalization <= 0.0:
-        raise ValueError("tabulated self-broadening kernel is not normalized")
-    integration_weight /= normalization
-
-    detuning = wavelength_angstrom - line_center_angstrom
-    result = np.zeros_like(wavelength_angstrom)
-    for start in range(
-        0, kernel_offset_angstrom.size, _CAUCHY_QUADRATURE_BLOCK_SIZE
-    ):
-        stop = start + _CAUCHY_QUADRATURE_BLOCK_SIZE
-        shift = kernel_offset_angstrom[start:stop, np.newaxis]
-        weight = integration_weight[start:stop, np.newaxis]
-        shifted_detuning = detuning[np.newaxis, :] - shift
-        safe_center = max(
-            line_center_angstrom,
-            1.0 + float(np.max(np.abs(shifted_detuning))),
-        )
-        result += np.sum(
-            weight
-            * stark_line.wavelength_profile(
-                safe_center + shifted_detuning,
-                safe_center,
-                temperature,
-                electron_density,
-            ),
-            axis=0,
-        )
-    return result
-
-
 def neutral_hydrogen_self_broadening_hwhm(
     atmosphere: Atmosphere,
     line: HydrogenLine,
@@ -1110,49 +1036,18 @@ def neutral_hydrogen_self_broadening_hwhm(
     With the default ``"barklem"`` prescription, Halpha, Hbeta, and Hgamma
     use the Barklem et al. p--d self-broadening calculation and higher Balmer
     members use the older Ali--Griem resonance approximation.  The
-    ``"allard-2008"`` control substitutes the thermally averaged unified-theory
-    Halpha width from Allard et al. (2008), Table 2, over its published
-    3000--12000 K range; Hbeta and Hgamma retain Barklem.  It changes the
-    impact-core width only and is not a reconstruction of Allard's unavailable
-    non-Lorentzian far-wing profile.  The explicit ``"ali-griem"`` control
-    applies resonance broadening to every member; it matches the neutral-H
-    treatment used in published cool-DA SYNSPEC NLTE calculations and is useful
-    for separating line-profile and atmospheric-structure effects.
+    ``"ali-griem"`` prescription applies resonance broadening to every
+    member; it matches the neutral-H treatment of the Montreal DA models and
+    of published cool-DA SYNSPEC NLTE calculations.
     """
 
-    if prescription not in {"barklem", "allard-2008", "ali-griem"}:
+    if prescription not in {"barklem", "ali-griem"}:
         raise ValueError(
-            "self-broadening prescription must be 'barklem', "
-            "'allard-2008', or 'ali-griem'"
-        )
-    if (
-        prescription == "allard-2008"
-        and line.lower_level == 2
-        and line.upper_level == 3
-    ):
-        angular_hwhm_per_perturber = np.interp(
-            np.clip(
-                atmosphere.temperature,
-                _ALLARD_2008_HALPHA_TEMPERATURE_K[0],
-                _ALLARD_2008_HALPHA_TEMPERATURE_K[-1],
-            ),
-            _ALLARD_2008_HALPHA_TEMPERATURE_K,
-            _ALLARD_2008_HALPHA_ANGULAR_HWHM_PER_PERTURBER,
-        )
-        frequency_hwhm = (
-            angular_hwhm_per_perturber
-            * atmosphere.neutral_h_density
-            / (2.0 * PI)
-        )
-        return (
-            line.wavelength_vacuum_angstrom**2
-            * 1.0e-8
-            / LIGHT_SPEED
-            * frequency_hwhm
+            "self-broadening prescription must be 'barklem' or 'ali-griem'"
         )
     broadening = (
         _BALMER_SELF_BROADENING.get(line.upper_level)
-        if line.lower_level == 2 and prescription in {"barklem", "allard-2008"}
+        if line.lower_level == 2 and prescription == "barklem"
         else None
     )
     if broadening is None:
@@ -2074,10 +1969,8 @@ def balmer_mass_absorption_coefficient(
     include_self_broadening: bool = True,
     include_neutral_helium_broadening: bool = True,
     self_broadening_quadrature_order: int = 128,
-    self_broadening_impact_validity_fraction: float | None = 1.0,
     self_broadening_prescription: str = "barklem",
     self_broadening_truncation_closure: str = "renormalize",
-    barklem_self_table: BarklemSelfBroadeningTable | None = None,
     profile_edge_optical_depth: float | None = None,
     profile_support_maximum_rosseland_optical_depth: float = 2.0,
     profile_support_maximum_half_window_angstrom: float = 5000.0,
@@ -2095,13 +1988,6 @@ def balmer_mass_absorption_coefficient(
         raise ValueError("wavelength_angstrom must be a positive 1D array")
     if self_broadening_quadrature_order < 8:
         raise ValueError("self_broadening_quadrature_order must be at least 8")
-    if (
-        self_broadening_impact_validity_fraction is not None
-        and not 0.0 < self_broadening_impact_validity_fraction <= 1.0
-    ):
-        raise ValueError(
-            "self_broadening_impact_validity_fraction must be None or in (0, 1]"
-        )
     if self_broadening_truncation_closure not in {
         "renormalize",
         "stark-core",
@@ -2110,18 +1996,10 @@ def balmer_mass_absorption_coefficient(
             "self_broadening_truncation_closure must be 'renormalize' "
             "or 'stark-core'"
         )
-    if self_broadening_prescription not in {
-        "barklem",
-        "barklem-grid",
-        "allard-2008",
-        "ali-griem",
-    }:
+    if self_broadening_prescription not in {"barklem", "ali-griem"}:
         raise ValueError(
-            "self_broadening_prescription must be 'barklem', "
-            "'barklem-grid', 'allard-2008', or 'ali-griem'"
+            "self_broadening_prescription must be 'barklem' or 'ali-griem'"
         )
-    if self_broadening_prescription == "barklem-grid" and barklem_self_table is None:
-        raise ValueError("barklem-grid requires barklem_self_table")
     if profile_edge_optical_depth is not None and (
         not np.isfinite(profile_edge_optical_depth)
         or profile_edge_optical_depth <= 0.0
@@ -2154,16 +2032,11 @@ def balmer_mass_absorption_coefficient(
             0.0,
             1.0,
         )
-        hwhm_prescription = (
-            "barklem"
-            if self_broadening_prescription == "barklem-grid"
-            else self_broadening_prescription
-        )
         self_broadening_hwhm = (
             neutral_hydrogen_self_broadening_hwhm(
                 atmosphere,
                 line,
-                prescription=hwhm_prescription,
+                prescription=self_broadening_prescription,
             )
             if include_self_broadening
             else np.zeros(atmosphere.n_depth, dtype=np.float64)
@@ -2176,19 +2049,11 @@ def balmer_mass_absorption_coefficient(
         neutral_impact_hwhm = self_broadening_hwhm + neutral_helium_hwhm
         broadening_characteristics = (
             _BALMER_SELF_BROADENING.get(line.upper_level)
-            if self_broadening_prescription in {
-                "barklem",
-                "barklem-grid",
-                "allard-2008",
-            }
+            if self_broadening_prescription == "barklem"
             else None
         )
         maximum_impact_shift = None
-        if (
-            broadening_characteristics is not None
-            and len(broadening_characteristics) > 2
-            and self_broadening_impact_validity_fraction is not None
-        ):
+        if broadening_characteristics is not None:
             # Barklem et al. (2000), Table 3 gives the quoted validity limit
             # at v=14 km/s.  Their Eq. 18 and sigma(v) proportional to v^-alpha
             # imply Delta-lambda_max proportional to v^(1+alpha/2).  Applying
@@ -2202,8 +2067,7 @@ def balmer_mass_absorption_coefficient(
                 / (PI * (0.5 * HYDROGEN_MASS))
             )
             maximum_impact_shift = (
-                self_broadening_impact_validity_fraction
-                * broadening_characteristics[2]
+                broadening_characteristics[2]
                 * (impact_collision_velocity / 1.4e6)
                 ** (1.0 + 0.5 * velocity_exponent)
             )
@@ -2310,33 +2174,6 @@ def balmer_mass_absorption_coefficient(
         line_wavelength_cm = line_wavelength * 1.0e-8
 
         def profile_at_depth(depth: int) -> FloatArray:
-            use_barklem_grid = bool(
-                include_self_broadening
-                and self_broadening_prescription == "barklem-grid"
-                and barklem_self_table is not None
-                and neutral_helium_hwhm[depth] <= 1.0e-5
-                and barklem_self_table.contains_state(
-                    (line.lower_level, line.upper_level),
-                    float(atmosphere.temperature[depth]),
-                    float(atmosphere.neutral_h_density[depth]),
-                )
-            )
-            if use_barklem_grid:
-                assert barklem_self_table is not None
-                kernel = barklem_self_table.profile_at_state(
-                    (line.lower_level, line.upper_level),
-                    float(atmosphere.temperature[depth]),
-                    float(atmosphere.neutral_h_density[depth]),
-                )
-                return _tabulated_convolved_stark_profile(
-                    table_line,
-                    line_wavelength,
-                    line.wavelength_vacuum_angstrom,
-                    float(atmosphere.temperature[depth]),
-                    float(atmosphere.electron_density[depth]),
-                    barklem_self_table.wavelength_offset_angstrom,
-                    kernel,
-                )
             return _lorentz_convolved_stark_profile(
                 table_line,
                 line_wavelength,
@@ -2755,14 +2592,14 @@ def lyman_alpha_neutral_hydrogen_wing_mass_absorption_coefficient(
     atmosphere: Atmosphere,
     wavelength_angstrom: ArrayLike,
     *,
-    allard_table: AllardNeutralLymanAlphaTable | None = None,
+    allard_table: AllardHydrogenLineTable | None = None,
 ) -> FloatArray:
     """Approximate the collision-induced H-H and H-H2 Lyalpha red wing.
 
     This combines the one-perturber red ``X-B`` and ``b-a`` contributions.
     The curves are tabulated per neutral-H perturber at 6000 K by Rohrmann et
     al. (2011).  They capture the 1623 Angstrom satellite/cutoff and the long
-    red wing needed near the cool edge of the current DA milestone.  The
+    red wing needed in cool DA atmospheres.  The
     opacity is intentionally separate from the Stark profile.  If the EOS
     contains molecular hydrogen, the H--H2 wing is included with its
     physical ``n(H) n(H2) / rho`` scaling: the absolute Kowalski & Saumon

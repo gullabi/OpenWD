@@ -1,11 +1,15 @@
-"""LTE opacity for pure-helium white-dwarf atmospheres.
+"""LTE opacity of helium in white-dwarf atmospheres.
 
 The visible He I line profiles use the Beauchamp/Tremblay tables released
-with Tremblay et al. (2026).  The continuum includes He I and He II
+with Tremblay et al. (2026); the He I ground-state resonance series uses
+impact widths (Dimitrijevic & Sahal-Brechot 1989), and the infrared He I
+lines are in :mod:`wd_spectra.helium_impact`.  He II lines use the
+Schönning & Butler Stark tables when supplied and hydrogenically scaled
+profiles otherwise.  The continuum includes He I and He II
 photoionization, He II/III free-free, the John (1968, 1994) He-minus
-free-free coefficients, the Stancil (1994) He2+ continuum, Thomson
-scattering, and neutral-helium Rayleigh scattering.  Hydrogenically scaled
-unified profiles provide a provisional He II bound-bound treatment.
+free-free coefficients, the Stancil (1994) He2+ continuum, He-He-He
+collision-induced absorption, Thomson scattering, and neutral-helium
+Rayleigh scattering.
 """
 
 from __future__ import annotations
@@ -584,10 +588,10 @@ _HELIUM_MINUS_FREE_FREE_DESCRIPTIONS = {
 # tabulated it and continues below his 0.5063-micron edge with John's edge
 # value times the Carbon et al. (1969)/John (1968) wavelength shape: no
 # opacity step at 5063 A, and the ultraviolet level of the Montreal DB/DBA
-# grids.  "automatic" (the default before 2026-11-18) switches to the Carbon
-# fit itself at the edge, 3-24% higher, leaving a flux step at 5063 A in
-# cool helium-rich atmospheres.  The two differ only at lambda < 0.5063
-# micron and 1400 <= T <= 10080 K.
+# grids.  "automatic" instead switches to the Carbon fit itself at the edge,
+# 3-24% higher, leaving a flux step at 5063 A in cool helium-rich
+# atmospheres.  The two differ only at lambda < 0.5063 micron and
+# 1400 <= T <= 10080 K.
 HELIUM_MINUS_FREE_FREE_DEFAULT = "john1968-shape"
 
 
@@ -617,7 +621,7 @@ def helium_minus_free_free_coefficient(
     *,
     prescription: Literal[
         "automatic", "john1968", "john1994", "partial-wave", "john1968-shape"
-    ] = "automatic",
+    ] = HELIUM_MINUS_FREE_FREE_DEFAULT,
 ) -> FloatArray:
     """Return a He-minus free-free coefficient in cm^4 dyne^-1.
 
@@ -641,8 +645,7 @@ def helium_minus_free_free_coefficient(
     the Carbon et al. (1969) polynomial fit to John (1968).  This follows the
     two-source treatment documented for the Montreal DB calculations without
     extrapolating the cool John table through hotter DB photospheres or into
-    the ultraviolet.  The explicit prescriptions are retained for controlled
-    comparisons.
+    the ultraviolet.  The default is ``HELIUM_MINUS_FREE_FREE_DEFAULT``.
 
     Inputs broadcast normally.  The returned coefficient has units
     cm^4 dyne^-1 and multiplies ``n(He I) * electron_pressure`` to give an
