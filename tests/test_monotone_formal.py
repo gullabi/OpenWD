@@ -194,7 +194,7 @@ def _stub_dz(monkeypatch):
     monkeypatch.setattr(stellar, '_polluted_helium_level_resolved_photoionization', lambda *args, **kwargs: None)
     monkeypatch.setattr(stellar, 'warn_if_atmosphere_not_converged', lambda *args: 'unconverged')
     from wd_spectra import dense_helium_continuum
-    table = SimpleNamespace(source='test', sha256='test')
+    table = SimpleNamespace(source='test', sha256='test', with_interpolation=lambda mode: table)
     monkeypatch.setattr(stellar, 'read_helium_reos3_table', lambda *args: table)
     monkeypatch.setattr(dense_helium_continuum, 'DenseHeliumCorrectionTable', lambda *args: table)
     return calls
