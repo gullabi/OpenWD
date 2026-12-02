@@ -14,6 +14,7 @@ PAGES = sorted(DOCS.rglob("*.md")) + [
 ]
 NOTEBOOK = ROOT / "examples/generate_spectrum.ipynb"
 FIT_NOTEBOOK = ROOT / "examples/fit_dz_spectrum.ipynb"
+BH27_NOTEBOOK = ROOT / "examples/gaia_bh27_model.ipynb"
 
 
 def markdown(path):
@@ -56,7 +57,7 @@ def heading_anchors(path):
 
 def test_local_documentation_links_and_headings_resolve():
     problems = []
-    for source in PAGES + [NOTEBOOK, FIT_NOTEBOOK]:
+    for source in PAGES + [NOTEBOOK, FIT_NOTEBOOK, BH27_NOTEBOOK]:
         for target, fragment in local_links(source):
             if not target.exists():
                 problems.append(f"{source.relative_to(ROOT)} -> missing {target}")
@@ -136,3 +137,17 @@ def test_notebook_configuration_cells_without_launching_models(model):
         from wd_spectra.models.dq import validate_config
         validate_config(namespace["config"])
         assert namespace["config"].log_carbon_to_helium == -4.107
+
+
+def test_bh27_notebook_builds_a_valid_magnetic_request_without_running_it():
+    from wd_spectra import WarmDQConfig
+    from wd_spectra.models.warm_dq import effective_mixing_length_alpha, validate_config
+    cells = {cell["id"]: "".join(cell["source"])
+             for cell in json.loads(BH27_NOTEBOOK.read_text())["cells"]}
+    namespace = dict(WarmDQConfig=WarmDQConfig, print=lambda *args: None)
+    exec(compile(cells["config"], "<BH27 notebook config>", "exec"), namespace)
+    config = namespace["config"]
+    validate_config(config)
+    assert config.field_geometry == "dipole"
+    assert config.dipole_offset_radius == (0.0, 0.0, 0.40)
+    assert effective_mixing_length_alpha(config) is None  # the field suppresses convection
