@@ -12,6 +12,8 @@ and composition. To use OpenWD with an AI assistant, start with
   one example for each class.
 - [Example notebook](../examples/generate_spectrum.ipynb): calculate and plot
   a DA, DB, DAB, DZ or DQ spectrum.
+- [Gaia BH27 notebook](../examples/gaia_bh27_model.ipynb): the magnetic warm
+  DQ model that fits the white dwarf in Gaia BH27.
 
 ## Model guides
 

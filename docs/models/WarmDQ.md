@@ -34,6 +34,10 @@ A standard-quality cold start takes 1.2–2.7 hours on one core. The default
 spectrum covers 3500–9900 Å in 0.2 Å steps. Give `wavelength=` to
 `run_model` for a different grid.
 
+The [Gaia BH27 notebook](../../examples/gaia_bh27_model.ipynb) computes and
+plots a magnetic model with an offset dipole: the fit to the white dwarf in
+Gaia BH27.
+
 ## Options
 
 | Option | Default | Effect |
