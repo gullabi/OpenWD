@@ -1,10 +1,10 @@
-"""Published structure diagnostics for cool hydrogen atmospheres.
+"""Mean-3D temperature corrections for cool hydrogen atmospheres.
 
-This module deliberately separates literature-controlled mean-3D structure
-experiments from the production one-dimensional atmosphere solver.  It does
-not turn a 1D atmosphere into a hydrodynamical calculation; it provides a
-reproducible way to test the temperature-structure difference shown by
-Tremblay et al. (2013, A&A 552, A13, Fig. 7).
+This module applies the <3D>-1D temperature-structure difference of
+Tremblay et al. (2013, A&A 552, A13, Fig. 7) to a converged one-dimensional
+atmosphere, for synthesis only (the DA ``mean_3d_line_profiles`` mode).  It
+does not turn a 1D atmosphere into a hydrodynamical calculation, and the
+corrected structure is not an equilibrium model.
 """
 
 from __future__ import annotations
@@ -183,7 +183,7 @@ def atmosphere_with_tremblay_2013_mean_3d_temperature_difference(
     """Apply the Fig. 7 temperature differential and recompute the H EOS.
 
     Gas pressure, column mass, and the original Rosseland coordinate remain
-    fixed.  This is the same kind of differential experiment used in the
+    fixed.  This is the same kind of differential comparison used in the
     paper, but it lacks the published mean-3D pressure structure and is not
     guaranteed to satisfy radiative equilibrium.  The guard against large
     gravity offsets prevents silent use far from the sole published log(g)=8

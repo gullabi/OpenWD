@@ -14,10 +14,6 @@ def data_root():
             Path(files('wd_spectra').joinpath('data/dq')))
 
 
-def line_root():
-    return data_root()
-
-
 @lru_cache(maxsize=4)
 def _checked(root, identities):
     manifest = json.loads((root / 'manifest.json').read_text())

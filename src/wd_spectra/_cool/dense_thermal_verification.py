@@ -1,4 +1,10 @@
-"""Independent quadrature diagnostics; never inherit a solver's local flag."""
+"""Cell-energy diagnostics of the dense-helium audit on its own quadrature.
+
+`thermal_diagnostics` integrates each cell's radiative heating minus cooling
+(plus the convective flux divergence) on the audit's wavelength grid, with
+the column-mass control volumes when ``column_mass`` is given. It never
+reuses a convergence flag of the solver.
+"""
 import numpy as np
 from wd_spectra._energy_balance import discrete_radiative_cell_energy_balance
 

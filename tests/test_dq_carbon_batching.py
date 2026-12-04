@@ -10,15 +10,14 @@ from wd_spectra.models.common import ModelData
 from wd_spectra.models.dq import DQConfig
 from wd_spectra._dq.runtime import make_material
 from wd_spectra._dq.dq_exact_opacity_cache import subset, ExactLayerOpacityCache
-from wd_spectra._dq.dq_hornkohl_consistent import anchored_grid
-from wd_spectra._dq.dq_bounded_carbon_lines import BoundedCarbonLines
+from wd_spectra._dq.dq_bounded_carbon_lines import BoundedCarbonLines, anchored_grid
 
 
 @pytest.fixture
-def material(tmp_path):
+def material():
     root=Path(__file__).parent/'data/dq_regressions'
     params=json.loads((root/'manifest.json').read_text())['parameters']
-    mat=make_material(DQConfig(**params),ModelData.default(),tmp_path)
+    mat=make_material(DQConfig(**params),ModelData.default())
     with np.load(root/'j1235-fixed.npz') as z:
         seed=gray_helium_atmosphere(params['effective_temperature'],params['logg'],n_depth=len(z['temperature']))
         seed=replace(seed,**{k:z[k].copy() for k in

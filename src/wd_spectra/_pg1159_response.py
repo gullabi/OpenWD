@@ -161,7 +161,7 @@ def thermal_response(
             thermal = np.where(
                 local_energy_mask[:, None], thermal, np.diff(df, axis=0)
             )
-            # Match the legacy PG1159 correction: flux constancy supplies the
+            # As in the operator-split PG1159 correction, flux constancy supplies the
             # cell equations and the emergent bolometric flux fixes the remaining
             # nearly constant temperature mode.  The deepest interface is the
             # least reliable place to anchor that mode on a finite atmosphere.

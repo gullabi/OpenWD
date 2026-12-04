@@ -4,7 +4,7 @@ import numpy as np
 
 from numba import njit
 
-from wd_spectra._dq.dq_refractive_ray_bundles import bundles
+from wd_spectra._dq.refractive_rays import bundles
 
 @njit(cache=True)
 def ray_solve(depth,conductance,rhs):

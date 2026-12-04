@@ -1,14 +1,15 @@
-"""Packaged assembly of the accepted PG 1159 atoms; no research-script imports."""
+"""Assembly of the production PG 1159 He/C/O model atoms from the bundled data."""
 from __future__ import annotations
 from dataclasses import replace
-from types import MappingProxyType
+from pathlib import Path
+from typing import Mapping
 import numpy as np
 from ._pg1159_helium import CoupledHeliumNLTEModel
 from .pg1159 import PG1159NLTEModel
 from .pg1159_oxygen import pg1159_model_with_extended_oxygen_vi
 from .pg1159_presets import (
-    PG1424_BEST_LINE_ATOM_COUNTS,
-    PG1424_STRUCTURE_LINE_VELOCITY_SAMPLES_KMS,
+    PG1159_BEST_LINE_ATOM_COUNTS,
+    PG1159_STRUCTURE_LINE_VELOCITY_SAMPLES_KMS,
     mutable_atom_counts,
 )
 from .helium import HELIUM_I_LINES, HELIUM_I_RESONANCE_LINES, HELIUM_II_LINES
@@ -71,14 +72,6 @@ def _build_model_inputs(data):
         population_relative_tolerance=1.0e-2,
         helium_i_collision_data=helium_i_collisions,
     )
-    atomic_database = read_pg1159_atomic_database(
-        data.cache / "metal-opacity/atomic-line-list/stout"
-    )
-    photoionization = read_verner_photoionization_database(
-        data.cache / "metal-opacity/verner-photoionization.dat",
-        elements=("C", "O"),
-        require_all_elements=True,
-    )
     carbon_thresholds = {
         2: read_tlusty_photoionization_threshold_data(
             data.cache / "tlusty-atoms/c3.dat"
@@ -98,13 +91,7 @@ def _build_model_inputs(data):
             data.cache / "tlusty-atoms/o6.dat"
         ),
     }
-    return (
-        helium_model,
-        atomic_database,
-        photoionization,
-        carbon_thresholds,
-        oxygen_thresholds,
-    )
+    return helium_model, carbon_thresholds, oxygen_thresholds
 
 
 def _model(
@@ -117,7 +104,6 @@ def _model(
     oxygen_atom,
     composition,
     *,
-    solve_oxygen: bool,
     iterations: int,
     damping: float,
     ion_relative_floor: float,
@@ -130,12 +116,9 @@ def _model(
         photoionization_database=photoionization,
         carbon_photoionization_threshold_data=carbon_thresholds,
         oxygen_photoionization_threshold_data=oxygen_thresholds,
-        nlte_metal_elements=("C", "O") if solve_oxygen else ("C",),
-        solve_oxygen_levels_nlte=solve_oxygen,
+        nlte_metal_elements=("C", "O"),
         carbon_levels_per_charge=carbon_atom.levels_per_charge,
-        oxygen_levels_per_charge=(
-            oxygen_atom.levels_per_charge if solve_oxygen else {}
-        ),
+        oxygen_levels_per_charge=oxygen_atom.levels_per_charge,
         carbon_population_atomic_database=carbon_atom.atomic_database,
         carbon_formal_level_mapping=carbon_atom.formal_level_mapping,
         carbon_formal_lte_parent_mapping=(carbon_atom.formal_lte_parent_mapping),
@@ -146,28 +129,16 @@ def _model(
             carbon_atom.effective_dielectronic_couplings
         ),
         carbon_collision_data=carbon_atom.collision_data,
-        oxygen_population_atomic_database=(
-            oxygen_atom.atomic_database if solve_oxygen else None
-        ),
-        oxygen_formal_level_mapping=(
-            oxygen_atom.formal_level_mapping if solve_oxygen else None
-        ),
-        oxygen_formal_lte_parent_mapping=(
-            oxygen_atom.formal_lte_parent_mapping if solve_oxygen else None
-        ),
-        oxygen_continuum_parent_mapping=(
-            oxygen_atom.continuum_parent_mapping if solve_oxygen else None
-        ),
-        oxygen_lte_level_reservoir=(
-            oxygen_atom.lte_level_reservoir if solve_oxygen else None
-        ),
-        oxygen_lte_bound_bound_couplings=(
-            oxygen_atom.lte_bound_bound_couplings if solve_oxygen else None
-        ),
+        oxygen_population_atomic_database=oxygen_atom.atomic_database,
+        oxygen_formal_level_mapping=oxygen_atom.formal_level_mapping,
+        oxygen_formal_lte_parent_mapping=oxygen_atom.formal_lte_parent_mapping,
+        oxygen_continuum_parent_mapping=oxygen_atom.continuum_parent_mapping,
+        oxygen_lte_level_reservoir=oxygen_atom.lte_level_reservoir,
+        oxygen_lte_bound_bound_couplings=oxygen_atom.lte_bound_bound_couplings,
         oxygen_effective_dielectronic_couplings=(
-            oxygen_atom.effective_dielectronic_couplings if solve_oxygen else None
+            oxygen_atom.effective_dielectronic_couplings
         ),
-        oxygen_collision_data=(oxygen_atom.collision_data if solve_oxygen else None),
+        oxygen_collision_data=oxygen_atom.collision_data,
         metal_population_iterations=iterations,
         metal_population_minimum_iterations=min(3, iterations),
         metal_population_relative_tolerance=3.0e-3,
@@ -198,9 +169,17 @@ def build_model(
     *,
     structure_only: bool,
     population_iterations: int,
-    oxygen_atom_preset: str = "compact14",
 ):
-    """Instantiate the accepted atom without target-specific profile choices."""
+    """Return the production PG 1159 model and its formal atomic database.
+
+    The C and O TMAD term atoms use the counts of
+    :data:`~wd_spectra.pg1159_presets.PG1159_BEST_LINE_ATOM_COUNTS`; O VI is
+    then expanded to the 54-term atom of
+    :func:`~wd_spectra.pg1159_oxygen.pg1159_model_with_extended_oxygen_vi`.
+    ``structure_only`` restricts the atomic data to He/C/O; otherwise the
+    other elements of ``composition`` are added as ion-stage NLTE passengers.
+    No target-specific profile choice enters.
+    """
 
     CARBON_ATOM = data.cache / "tmad-atoms/C_III-V"
     OXYGEN_ATOM = data.cache / "tmad-atoms/O_III-VII"
@@ -212,7 +191,7 @@ def build_model(
     EXTENDED_OVI_SIROCCO_LEVELS = data.cache / "sirocco-atomic/o_6_levels.dat"
     EXTENDED_OVI_SIROCCO_PHOTOIONIZATION = data.cache / "sirocco-atomic/o_6_phot.dat"
     EXTENDED_OVI_CHIANTI_SCUPS = data.cache / "chianti/o_6/o_6.scups"
-    helium, _, _, carbon_thresholds, oxygen_thresholds = _build_model_inputs(data)
+    helium, carbon_thresholds, oxygen_thresholds = _build_model_inputs(data)
     elements = tuple(element for element in composition if element != "He")
     database = read_pg1159_atomic_database(
         data.cache / "metal-opacity/atomic-line-list/stout",
@@ -229,7 +208,7 @@ def build_model(
         data.cache / "metal-opacity/verner-photoionization.dat",
         elements=("C", "O") if structure_only else elements,
     )
-    counts = mutable_atom_counts(PG1424_BEST_LINE_ATOM_COUNTS)
+    counts = mutable_atom_counts(PG1159_BEST_LINE_ATOM_COUNTS)
     carbon = _model_atom("C", CARBON_ATOM, database, counts["C"])
     oxygen = _model_atom("O", OXYGEN_ATOM, database, counts["O"])
     model = _model(
@@ -241,7 +220,6 @@ def build_model(
         carbon,
         oxygen,
         composition,
-        solve_oxygen=True,
         iterations=population_iterations,
         damping=0.25,
         ion_relative_floor=1.0e-6,
@@ -255,28 +233,22 @@ def build_model(
     model = replace(
         model,
         nlte_metal_elements=(("C", "O") if structure_only else ("C", "O", *trace)),
-        trace_opacity_in_population_radiation=False,
-        trace_photoionization_threshold_data=MappingProxyType({}),
-        ion_stage_range_overrides=MappingProxyType({}),
         hydrogenic_linear_stark_components=PG1159_HYDROGENIC_STARK_COMPONENTS,
         metal_rate_line_velocity_samples_kms=(
-            PG1424_STRUCTURE_LINE_VELOCITY_SAMPLES_KMS if structure_only else None
+            PG1159_STRUCTURE_LINE_VELOCITY_SAMPLES_KMS if structure_only else None
         ),
     )
-    if oxygen_atom_preset == "extended54-complete":
-        model = pg1159_model_with_extended_oxygen_vi(
-            model,
-            OXYGEN_ATOM,
-            sirocco_level_data=EXTENDED_OVI_SIROCCO_LEVELS,
-            sirocco_photoionization_data=(EXTENDED_OVI_SIROCCO_PHOTOIONIZATION),
-            oxygen_vi_chianti_scups=EXTENDED_OVI_CHIANTI_SCUPS,
-            resolved_bound_free=True,
-            include_angular_momentum_mixing=True,
-            include_quadrupole_angular_momentum_mixing=True,
-        )
-        model = replace(model, include_semiclassical_ovi_stark_widths=True)
-    elif oxygen_atom_preset != "compact14":
-        raise ValueError(f"unknown oxygen atom preset {oxygen_atom_preset!r}")
+    model = pg1159_model_with_extended_oxygen_vi(
+        model,
+        OXYGEN_ATOM,
+        sirocco_level_data=EXTENDED_OVI_SIROCCO_LEVELS,
+        sirocco_photoionization_data=(EXTENDED_OVI_SIROCCO_PHOTOIONIZATION),
+        oxygen_vi_chianti_scups=EXTENDED_OVI_CHIANTI_SCUPS,
+        resolved_bound_free=True,
+        include_angular_momentum_mixing=True,
+        include_quadrupole_angular_momentum_mixing=True,
+    )
+    model = replace(model, include_semiclassical_ovi_stark_widths=True)
     return model, database
 
 

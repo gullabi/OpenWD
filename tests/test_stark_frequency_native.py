@@ -155,11 +155,7 @@ def test_partial_native_apis_preserve_post_fft_assembly(
                                       else value for value in values[:-1]))
         return native_frequency.stark_frequency_profile_finish(*values)
 
-    def obsolete_finish(*unused):
-        raise AssertionError("the old pseudo-Voigt finish must not be selected")
-
-    available = dict(stark_manifold_bins=native_frequency.stark_manifold_bins,
-                     stark_profile_finish=obsolete_finish)
+    available = dict(stark_manifold_bins=native_frequency.stark_manifold_bins)
     if use_impact:
         available["frequency_voigt_profile"] = impact
     if use_finish:
@@ -331,10 +327,7 @@ def compare_legacy_dispatch(native, manifold, monkeypatch, wave, scalars,
             count["finish"] += 1
             return native.stark_frequency_profile_finish(*args)
 
-        def obsolete_finish(*args):
-            raise AssertionError("legacy pseudo-Voigt finish must remain unused")
-
-        available = dict(stark_manifold_bins=bins, stark_profile_finish=obsolete_finish)
+        available = dict(stark_manifold_bins=bins)
         if expose_new:
             available.update(frequency_voigt_profile=impact,
                              stark_frequency_profile_finish=finish)

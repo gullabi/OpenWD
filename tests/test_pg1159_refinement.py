@@ -1,22 +1,8 @@
 """Public surface of the PG1159 upper-atmosphere refinement."""
 
-from dataclasses import replace
-
 import numpy as np
-import pytest
 
 from wd_spectra._pg1159_ali_temperature import REFINEMENT_LINE_VELOCITY_SAMPLES_KMS
-from wd_spectra.models.pg1159 import PG1159Config, validate_config
-
-
-def test_refinement_is_the_default():
-    assert PG1159Config().refine_upper_atmosphere is True
-
-
-def test_refinement_flag_must_be_boolean():
-    validate_config(replace(PG1159Config(), refine_upper_atmosphere=True))
-    with pytest.raises(ValueError, match="refine_upper_atmosphere"):
-        validate_config(replace(PG1159Config(), refine_upper_atmosphere=1))
 
 
 def test_refinement_stencil_resolves_the_thermal_core():

@@ -1,8 +1,11 @@
-"""Use the declared REOS interpolant's analytic thermal tangent in Newton.
+"""Analytic dense-EOS material tangent in the dense-helium worker's Newton solve.
 
-No EOS values change. The old finite step can straddle a PCHIP knot, where
-the derivative of Cp is one-sided. Preserve the opacity's explicit centered
-response, but differentiate bulk rho, Cp, Q and adiabatic gradient exactly.
+No EOS values change. A finite-difference temperature step can straddle a
+PCHIP knot of the REOS.3 interpolant, where the derivative of Cp is
+one-sided. `exact_dense_tangent_scope` keeps the centered finite-difference
+response of the Rosseland opacity, but replaces the ML2 coefficient responses
+to bulk rho, Cp, Q and the adiabatic gradient with the interpolant's analytic
+derivatives.
 """
 from contextlib import contextmanager,ExitStack
 from unittest.mock import patch
@@ -31,10 +34,9 @@ def replace_material_tangent(evaluation,responses):
 
 
 @contextmanager
-def exact_dense_tangent_experiment(bulk):
-    # This scope must be entered by the runner's late transfer scope, AFTER
-    # it has installed its residual/proposal wrappers. We wrap the raw
-    # physical evaluator before any invertible row transformations.
+def exact_dense_tangent_scope(bulk):
+    # Enter after the worker installs its residual/proposal dispatchers: this
+    # wraps the raw physical evaluator before any invertible row transform.
     original_solve=adaptive.solve_adaptive_lte_structure
     original_newton=adaptive.solve_trust_region_newton
     context={}
@@ -42,7 +44,7 @@ def exact_dense_tangent_experiment(bulk):
         context['materials']=MaterialCoefficients(options['with_temperature'],options['thermodynamics'],
             options['rosseland_opacity'],options['mixing_length_alpha'])
         options['compute_local_energy_response']=True
-        options['metadata']={**options.get('metadata',{}),'experimental_exact_dense_convection_tangent':True}
+        options['metadata']={**options.get('metadata',{}),'exact_dense_convection_tangent':True}
         return original_solve(seed,wave,**options)
     def solve(initial,evaluate,**settings):
         def exact_evaluate(state,need_jacobian):
@@ -57,8 +59,8 @@ def exact_dense_tangent_experiment(bulk):
             for actual,key in zip(values,('adiabatic_gradient','ml2_radiative_loss','ml2_flux_coefficient')):
                 np.testing.assert_allclose(actual,p['convection_transport'][key],rtol=2e-12,atol=0)
             result=replace_material_tangent(ev,responses)
-            # Reuse this same exact material model for an explicitly
-            # requested nonlinear-convection pseudo-time proposal.
+            # The pseudo-time initializer reuses this exact material model
+            # for its nonlinear-convection proposal.
             result.payload['diagnostic_dense_exact_material_model']=model
             return result
         return original_newton(initial,exact_evaluate,**settings)

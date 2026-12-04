@@ -67,17 +67,16 @@ from .helium import (
     helium_rayleigh_scattering_mass_coefficient,
     neutral_helium_photoionization_cross_section,
 )
+from .helium_impact import (
+    HELIUM_I_IMPACT_LINES,
+    helium_i_impact_line_mass_absorption_coefficient,
+)
 from .helium_ii_stark import read_helium_ii_stark_table
 from .helium_molecular import (
     helium_dimer_ion_continuum_coefficient,
     helium_three_body_cia_linear_absorption_coefficient,
 )
 from .helium_stark import read_helium_stark_table
-from .helium_neutral import deridder_van_rensbergen_helium_hwhm_angstrom
-from .hydrogen_self import (
-    BarklemSelfBroadeningTable,
-    read_barklem_self_broadening_table,
-)
 from .mixture import hydrogen_helium_continuum_mass_absorption_coefficient
 from .opacity import hydrogen_dissolved_level_pseudocontinuum_mass_absorption_coefficient
 from .radiative_transfer import compiled_backend_available, emergent_flux
@@ -85,8 +84,6 @@ from .spectrum import (
     Spectrum,
     StokesSpectrum,
     planck_lambda_angstrom,
-    synthesize_balmer_spectrum,
-    synthesize_gray_spectrum,
     synthesize_helium_spectrum,
     synthesize_hydrogen_helium_spectrum,
     synthesize_hydrogen_spectrum,
@@ -107,15 +104,19 @@ __all__ = [
     "Atmosphere",
     "AtmosphereConvergenceWarning",
     "DenseHeliumPhotosphereError",
-    "BarklemSelfBroadeningTable",
     "DAConfig",
     "DAZConfig",
     "DQConfig",
     "DABConfig",
     "DBConfig",
     "DZConfig",
+    "HELIUM_I_IMPACT_LINES",
     "HELIUM_I_LINES",
     "HELIUM_II_LINES",
+    "TREMBLAY_2013_EFFECTIVE_TEMPERATURE_K",
+    "TREMBLAY_2013_LOG_ROSSELAND_DEPTH",
+    "TREMBLAY_2013_MEAN_3D_MINUS_1D_TEMPERATURE_K",
+    "TREMBLAY_2013_UPPER_LAYER_ROSSELAND_DEPTH",
     "ModelData",
     "ModelResult",
     "ModelRun",
@@ -134,31 +135,48 @@ __all__ = [
     "compute_dab",
     "compute_db",
     "compute_dz",
-    "convection",
     "default_balmer_stark_table",
     "default_brackett_stark_table",
     "default_lyman_stark_table",
     "default_paschen_stark_table",
-    "deridder_van_rensbergen_helium_hwhm_angstrom",
+    "helium_i_impact_line_mass_absorption_coefficient",
     "emergent_flux",
     "gray_helium_atmosphere",
     "gray_hydrogen_atmosphere",
     "gray_hydrogen_helium_atmosphere",
     "helium_continuum_atmosphere",
+    "helium_continuum_mass_absorption_coefficient",
+    "helium_dimer_ion_continuum_coefficient",
+    "helium_dissolved_level_pseudocontinuum_mass_absorption_coefficient",
+    "helium_i_line_mass_absorption_coefficient",
+    "helium_i_resonance_hwhm_angstrom",
+    "helium_i_resonance_line_mass_absorption_coefficient",
+    "helium_i_resonance_stark_hwhm_angstrom",
+    "helium_i_rydberg_bound_free_linear_absorption_coefficient",
+    "helium_ii_bound_free_linear_absorption_coefficient",
+    "helium_ii_dissolved_level_pseudocontinuum_mass_absorption_coefficient",
+    "helium_ii_line_mass_absorption_coefficient",
+    "helium_ii_rayleigh_scattering_cross_section",
+    "helium_minus_free_free_coefficient",
+    "helium_rayleigh_scattering_cross_section",
+    "helium_rayleigh_scattering_mass_coefficient",
+    "helium_three_body_cia_linear_absorption_coefficient",
     "hydrogen_bound_free_gaunt_factor",
     "hydrogen_continuum_atmosphere",
+    "hydrogen_dissolved_level_pseudocontinuum_mass_absorption_coefficient",
     "hydrogen_free_free_gaunt_factor",
     "hydrogen_helium_continuum_atmosphere",
+    "hydrogen_helium_continuum_mass_absorption_coefficient",
     "hydrostatic_atmosphere_with_tremblay_2013_mean_3d_temperature_difference",
     "load_atmosphere_checkpoint",
+    "neutral_helium_photoionization_cross_section",
     "planck_lambda_angstrom",
     "radiative_equilibrium_helium_atmosphere",
     "radiative_equilibrium_hydrogen_atmosphere",
     "radiative_equilibrium_hydrogen_helium_atmosphere",
-    "read_barklem_self_broadening_table",
+    "read_helium_ii_stark_table",
+    "read_helium_stark_table",
     "save_model_result",
-    "synthesize_balmer_spectrum",
-    "synthesize_gray_spectrum",
     "synthesize_helium_spectrum",
     "synthesize_hydrogen_helium_spectrum",
     "synthesize_hydrogen_spectrum",
@@ -169,12 +187,14 @@ from .models.pg1159 import PG1159Config, compute_pg1159
 __all__ += ["PG1159Config", "compute_pg1159"]
 from .models.d6 import D6Config, compute_d6
 __all__ += ["D6Config", "compute_d6"]
+from .models.warm_dq import WarmDQConfig, compute_warm_dq
+__all__ += ["WarmDQConfig", "compute_warm_dq"]
 
-from .light_metal_nlte import (ChiantiScaledCollisionComponent, ChiantiTermCollisionStrength, TmadEffectiveDielectronicCoupling, TmadLTEBoundBoundCoupling, TmadStructureModelAtom, atomic_database_with_tmad_formal_ions, atomic_database_with_tmad_profile_parameters, light_metal_free_free_charge_kernel, light_metal_free_free_mass_absorption_coefficient, reduced_light_metal_wavelength, read_tmad_structure_model_atom, read_chianti_term_collision_strengths, read_norad_oxygen_vi_photoionization_data, read_sirocco_topbase_photoionization_data, read_tlusty_photoionization_threshold_data, rydberg_angular_momentum_mixing_collision_data, rydberg_quadrupole_angular_momentum_mixing_collision_data, btm_quadrupole_l_mixing_rate_coefficient, psm20_debye_l_mixing_rate_coefficient, psm20_l_mixing_rate_coefficient, solve_reduced_light_metal_levels_nlte, solve_light_metal_ionization_nlte)
-__all__ += ['ChiantiScaledCollisionComponent', 'ChiantiTermCollisionStrength', 'TmadEffectiveDielectronicCoupling', 'TmadLTEBoundBoundCoupling', 'TmadStructureModelAtom', 'atomic_database_with_tmad_formal_ions', 'atomic_database_with_tmad_profile_parameters', 'light_metal_free_free_charge_kernel', 'light_metal_free_free_mass_absorption_coefficient', 'reduced_light_metal_wavelength', 'read_tmad_structure_model_atom', 'read_chianti_term_collision_strengths', 'read_norad_oxygen_vi_photoionization_data', 'read_sirocco_topbase_photoionization_data', 'read_tlusty_photoionization_threshold_data', 'rydberg_angular_momentum_mixing_collision_data', 'rydberg_quadrupole_angular_momentum_mixing_collision_data', 'btm_quadrupole_l_mixing_rate_coefficient', 'psm20_debye_l_mixing_rate_coefficient', 'psm20_l_mixing_rate_coefficient', 'solve_reduced_light_metal_levels_nlte', 'solve_light_metal_ionization_nlte']
+from .light_metal_nlte import (ChiantiScaledCollisionComponent, ChiantiTermCollisionStrength, TmadEffectiveDielectronicCoupling, TmadLTEBoundBoundCoupling, TmadStructureModelAtom, atomic_database_with_tmad_formal_ions, atomic_database_with_tmad_profile_parameters, light_metal_free_free_charge_kernel, light_metal_free_free_mass_absorption_coefficient, reduced_light_metal_wavelength, read_tmad_structure_model_atom, read_chianti_term_collision_strengths, read_sirocco_topbase_photoionization_data, read_tlusty_photoionization_threshold_data, rydberg_angular_momentum_mixing_collision_data, rydberg_quadrupole_angular_momentum_mixing_collision_data, btm_quadrupole_l_mixing_rate_coefficient, psm20_debye_l_mixing_rate_coefficient, psm20_l_mixing_rate_coefficient, solve_reduced_light_metal_levels_nlte, solve_light_metal_ionization_nlte)
+__all__ += ['ChiantiScaledCollisionComponent', 'ChiantiTermCollisionStrength', 'TmadEffectiveDielectronicCoupling', 'TmadLTEBoundBoundCoupling', 'TmadStructureModelAtom', 'atomic_database_with_tmad_formal_ions', 'atomic_database_with_tmad_profile_parameters', 'light_metal_free_free_charge_kernel', 'light_metal_free_free_mass_absorption_coefficient', 'reduced_light_metal_wavelength', 'read_tmad_structure_model_atom', 'read_chianti_term_collision_strengths', 'read_sirocco_topbase_photoionization_data', 'read_tlusty_photoionization_threshold_data', 'rydberg_angular_momentum_mixing_collision_data', 'rydberg_quadrupole_angular_momentum_mixing_collision_data', 'btm_quadrupole_l_mixing_rate_coefficient', 'psm20_debye_l_mixing_rate_coefficient', 'psm20_l_mixing_rate_coefficient', 'solve_reduced_light_metal_levels_nlte', 'solve_light_metal_ionization_nlte']
 
-from .pg1159_presets import (PG1424_BEST_LINE_ATOM_COUNTS, PG1424_PUBLISHED_MASS_FRACTIONS, mutable_atom_counts)
-__all__ += ['PG1424_BEST_LINE_ATOM_COUNTS', 'PG1424_PUBLISHED_MASS_FRACTIONS', 'mutable_atom_counts']
+from .pg1159_presets import (PG1159_BEST_LINE_ATOM_COUNTS, PG1424_PUBLISHED_MASS_FRACTIONS, mutable_atom_counts)
+__all__ += ['PG1159_BEST_LINE_ATOM_COUNTS', 'PG1424_PUBLISHED_MASS_FRACTIONS', 'mutable_atom_counts']
 
 from .models.dah import DAH_PAPER_PRESCRIPTION, DAHConfig, compute_dah, paper_dah_config
 __all__ += ["DAH_PAPER_PRESCRIPTION", "DAHConfig", "compute_dah", "paper_dah_config"]

@@ -12,6 +12,8 @@ and composition. To use OpenWD with an AI assistant, start with
   one example for each class.
 - [Example notebook](../examples/generate_spectrum.ipynb): calculate and plot
   a DA, DB, DAB, DZ or DQ spectrum.
+- [Gaia BH27 notebook](../examples/gaia_bh27_model.ipynb): the magnetic warm
+  DQ model that fits the white dwarf in Gaia BH27.
 
 ## Model guides
 
@@ -26,6 +28,8 @@ The [model guide index](models/README.md) compares the classes.
 - [DO/DAO](models/DO-DAO.md): hot NLTE helium and hydrogen–helium atmospheres.
 - [PG 1159](models/PG1159.md): hot NLTE helium–carbon–oxygen atmospheres.
 - [D6](models/D6.md): carbon–oxygen atmospheres without hydrogen or helium.
+- [Warm DQ](models/WarmDQ.md): warm and hot carbon atmospheres with hydrogen
+  and helium, with an optional magnetic field.
 - [DAH](models/DAH.md): magnetic hydrogen atmospheres.
 - [sdB](models/sdB.md): hot subdwarf atmospheres.
 

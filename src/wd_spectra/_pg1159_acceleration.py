@@ -1,4 +1,8 @@
-"""Population acceleration for the stiff PG1159 atom; no shared-solver changes."""
+"""Weighted Anderson population acceleration for the stiff PG 1159 atom.
+
+:func:`population_update` is also used by the fixed-host trace-metal solver
+(:mod:`wd_spectra.hot_trace_metals`).
+"""
 import numpy as np
 
 

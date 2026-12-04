@@ -1,7 +1,7 @@
 """Cold-start refractive DQ models, isolated from other stellar solvers."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 import json
 import os
 from pathlib import Path
@@ -32,19 +32,14 @@ class DQConfig:
     log_carbon_to_helium: float = -5.
     quality: str = 'standard'
     maximum_seconds: float = 28800.
+    # False omits the C2 C-A band opacity, as a diagnostic.
     include_c2_ca: bool = True
-    # He perturbation of the resolved Swan lines. 'none' (default): thermal
-    # Doppler lines with the rigid 0.2 rho eV shift. 'exomol-weisskopf' is an
-    # EMPIRICAL opt-in: an ExoMol-width impact Lorentzian truncated at the
-    # Weisskopf detuning, which discards the truncated line strength (60-95%
-    # at n_He = 1e22-1e23 cm^-3). It improves cool/dense DQ band depths but is
-    # not strength-conserving physics; see docs/models/DQ.md.
-    swan_helium_broadening: str = 'none'
-    # He- free-free below John's (1994) 0.5063-micron edge, as in DZ:
-    # 'partial-wave' scales a first-principles e-He wavelength shape to John's
-    # edge value (continuous); 'automatic' keeps the Carbon et al. (1969) fit,
-    # 9-23% higher in DQ photospheres and discontinuous at the edge.
-    helium_minus_free_free: str = 'partial-wave'
+
+
+# Options that DQConfig no longer accepts, with the value that matches the
+# current physics. A saved run that recorded another value is refused.
+_REMOVED_SELECTIONS = {'swan_helium_broadening': 'none',
+                       'helium_minus_free_free': 'partial-wave'}
 
 
 def validate_config(config):
@@ -62,10 +57,6 @@ def validate_config(config):
         raise ValueError('Refractive DQ currently supports only quality="standard"')
     if type(config.include_c2_ca) is not bool:
         raise ValueError('include_c2_ca must be boolean (False is a diagnostic opacity omission)')
-    if config.swan_helium_broadening not in ('none', 'exomol-weisskopf'):
-        raise ValueError("swan_helium_broadening must be 'none' or 'exomol-weisskopf'")
-    if config.helium_minus_free_free not in ('partial-wave', 'automatic'):
-        raise ValueError("helium_minus_free_free must be 'partial-wave' or 'automatic'")
 
 
 def warn_dq_approximation():
@@ -89,10 +80,10 @@ def _load_result(directory, config, data):
         raise RuntimeError('DQ output parameters differ from the request')
     if report.get('config', {}).get('include_c2_ca') is not config.include_c2_ca:
         raise RuntimeError('DQ output C–A opacity selection differs from the request')
-    if report.get('config', {}).get('swan_helium_broadening') != config.swan_helium_broadening:
-        raise RuntimeError('DQ output Swan broadening selection differs from the request')
-    if report.get('config', {}).get('helium_minus_free_free') != config.helium_minus_free_free:
-        raise RuntimeError('DQ output He- free-free selection differs from the request')
+    for key, value in _REMOVED_SELECTIONS.items():
+        if report.get('config', {}).get(key, value) != value:
+            raise RuntimeError(f'DQ output was computed with {key}={report["config"][key]!r}, '
+                               'which this version does not support')
     if any(report['physical_config'].get(k) != v for k, v in parameters.items()):
         raise RuntimeError('DQ physical parameters differ from the request')
     if (report['status'] != 'completed' or not report.get('spectral_qualification')
@@ -101,10 +92,13 @@ def _load_result(directory, config, data):
     if digest(directory/'independent-spectrum.npz') != report['independent_spectrum_sha256']:
         raise RuntimeError('DQ spectrum checksum mismatch')
     meta = json.loads((directory/'model/metadata.json').read_text())
-    physical = PhysicalConfig(**report['physical_config'])
-    material = DQMaterial(physical, data, read_c2_cross_section_table(physical.c2_table_path))
-    if material.helium_reos3 is None:
+    if report['physical_config'].get('helium_eos', 'reos3') != 'reos3':
         raise RuntimeError('DQ output does not declare the REOS3 helium host')
+    # run.json records every field of the internal config; keys of options
+    # that have been removed are ignored.
+    known = {field.name for field in fields(PhysicalConfig)}
+    physical = PhysicalConfig(**{k: v for k, v in report['physical_config'].items() if k in known})
+    material = DQMaterial(physical, data, read_c2_cross_section_table(physical.c2_table_path))
     with np.load(directory/'model/atmosphere.npz', allow_pickle=False) as saved:
         if (float(saved['effective_temperature']) != config.effective_temperature or
                 float(saved['logg']) != config.logg):
@@ -161,8 +155,6 @@ def compute_dq(config=DQConfig(), wavelength=None, *, data=None,
                '--read-output-grid']
     if not config.include_c2_ca:
         command.append('--no-c2-ca')
-    command += ['--swan-helium-broadening', config.swan_helium_broadening,
-                '--helium-minus-free-free', config.helium_minus_free_free]
     environment = os.environ.copy()
     environment['OPENWD_DATA'] = str(data.root)
     # Installed package root, never a research/results directory.

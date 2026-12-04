@@ -1,10 +1,12 @@
-"""Require a measured, non-trust-limited correction in strict research runs.
+"""Require a measured, non-trust-limited correction before the worker claims convergence.
 
 The generic nonlinear driver can stop after an accepted small step. A small
 accepted step may be due to trust clipping or line search, rather than a small
-computed correction. Keep that generic behavior unchanged, but do not use it
-to certify these DAB experiments. This wrapper changes acceptance of a final
-convergence claim, not the physical residual, Jacobian, or trial direction.
+computed correction. `require_measured_proposal` keeps that generic behavior
+for other models, but the dense-helium DB worker uses it so that only a small,
+unclipped, solved proposal can certify convergence. It changes the acceptance
+of a final convergence claim, not the physical residual, Jacobian or trial
+direction.
 """
 import numpy as np
 from wd_spectra.nonlinear import NonlinearProposal

@@ -188,14 +188,13 @@ def _stub_dz(monkeypatch):
     monkeypatch.setattr(stellar, 'read_stout_atomic_database', lambda *args, **kwargs: SimpleNamespace(source='test'))
     monkeypatch.setattr(stellar, 'atomic_database_with_kurucz_electron_stark', lambda database: database)
     monkeypatch.setattr(stellar, 'atomic_database_with_si_ii_he_unified_profile', lambda database: database)
-    monkeypatch.setattr(stellar, 'augment_silicon_ii_kurucz_transitions', lambda database: database)
     monkeypatch.setattr(stellar, 'read_nist_asd_strong_atomic_database', lambda paths, database, **kwargs: database)
     monkeypatch.setattr(stellar, 'read_verner_photoionization_database', lambda *args, **kwargs: SimpleNamespace(fits={}, source='test'))
     monkeypatch.setattr(stellar, 'read_verner_phfit2_database', lambda *args, **kwargs: {})
     monkeypatch.setattr(stellar, '_polluted_helium_level_resolved_photoionization', lambda *args, **kwargs: None)
     monkeypatch.setattr(stellar, 'warn_if_atmosphere_not_converged', lambda *args: 'unconverged')
     from wd_spectra import dense_helium_continuum
-    table = SimpleNamespace(source='test', sha256='test')
+    table = SimpleNamespace(source='test', sha256='test', with_interpolation=lambda mode: table)
     monkeypatch.setattr(stellar, 'read_helium_reos3_table', lambda *args: table)
     monkeypatch.setattr(dense_helium_continuum, 'DenseHeliumCorrectionTable', lambda *args: table)
     return calls
@@ -213,12 +212,10 @@ def test_public_dz_option_only_changes_synthesis(monkeypatch):
     assert calls[0][1] == calls[2][1]
 
 
-@pytest.mark.parametrize("data,preset", [("nist-asd", "DZ-production-v9"),
-                                         ("stout", "DZ-production-v8-paper-stout")])
-def test_dz_preset_names_the_strong_line_data(monkeypatch, data, preset):
+def test_dz_preset_names_the_strong_line_data(monkeypatch):
     from wd_spectra import DZConfig, compute_dz
     _stub_dz(monkeypatch)
-    config = DZConfig(abundances={'Fe': -10.0}, ca_ii_resonance_source='lte', strong_line_atomic_data=data)
+    config = DZConfig(abundances={'Fe': -10.0}, ca_ii_resonance_source='lte')
     result = compute_dz(config, [4000., 5000.])
-    assert result.metadata['preset'] == preset
-    assert result.metadata['strong_line_atomic_data'] == data
+    assert result.metadata['preset'] == 'DZ-production-v9'
+    assert result.metadata['strong_line_atomic_data'] == 'nist-asd'

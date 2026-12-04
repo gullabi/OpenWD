@@ -80,7 +80,8 @@ Then, the same day, DQ adopted the DZ partial-wave He- free-free below John's
 ## Re-approval 2026-11-10 (audit fixes)
 
 The J1311 flux array was recomputed on the unchanged stored structure
-(user-approved) by `research/capture_audit_fix_controls.py`; the previous hash
+(user-approved) by `research/capture_audit_fix_controls.py` (removed; in git
+history at commit e631345); the previous hash
 is under `reapprovals`. The C2 dissociation constant now uses the 12C2
 reduced mass m(12C)/2 = 6 u instead of six hydrogen masses, so the
 dissociation constant K falls by 1.18% and n(C2) rises by the same amount

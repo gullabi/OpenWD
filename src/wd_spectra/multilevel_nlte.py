@@ -1,24 +1,21 @@
 """Fixed-structure multilevel non-LTE hydrogen line formation.
 
-This module is the first predictive replacement for the adjustable two-level
-experiment in :mod:`wd_spectra.nlte`.  It solves statistical equilibrium for
-shell-averaged H I levels and an H II continuum while keeping the atmospheric
-temperature, pressure, electron density, and molecular populations fixed.
+This module solves statistical equilibrium for shell-averaged H I levels and
+an H II continuum while keeping the atmospheric temperature, pressure,
+electron density, and molecular populations fixed, and assembles the
+population-dependent hydrogen opacity and emissivity.
 
 Electron-impact excitation and ionization are integrated directly from the
 convergent-close-coupling (CCC) cross sections distributed by the Curtin CCC
 database. OpenWD bundles the release archive with permission;
 :func:`read_ccc_hydrogen_collision_data` also accepts another ZIP archive
-without extracting it.
+without extracting it.  Above the CCC levels (n=9) the collision rates use
+the TLUSTY/Mihalas modified-rate closure.
 
 The rate matrix treats the H II population as an active level, so the
-restricted-NLTE closure conserves the total hydrogen population; fixing the
-H II departure coefficient to unity remains available as an explicit
-diagnostic.  An optional final rate state merges the Hummer--Mihalas
-Rydberg shells: its bound-free terms are summed shell by shell, CCC data
-remain in force through n=9, and the unavailable higher collision rates use
-the TLUSTY/Mihalas modified-rate closure.  The radiative-transfer iteration
-that uses these rates lives in :mod:`wd_spectra.hot_nlte`.
+restricted-NLTE closure conserves the total hydrogen population.  The
+radiative-transfer iteration that uses these rates lives in
+:mod:`wd_spectra.hot_nlte`.
 """
 
 from __future__ import annotations
@@ -44,7 +41,6 @@ from .constants import (
     PI,
     PLANCK,
 )
-from .eos import HM_MAX_BOUND_LEVEL
 from .gaunt import hydrogen_bound_free_gaunt_factor
 from .nlte import (
     _profile_averaged_mean_intensity_nu,
@@ -313,8 +309,7 @@ def _extended_hydrogen_shell_oscillator_strength(
 
     Exact evaluated values already used by the opacity module are preferred.
     Above the last tabulated member, the hydrogenic ``n^-3`` continuation used
-    by TLUSTY is anchored to that member.  This approximation is confined to
-    transitions into the optional merged Rydberg reservoir.
+    by TLUSTY is anchored to that member.
     """
 
     if not 1 <= lower_level < upper_level:
@@ -371,7 +366,7 @@ def _extended_hydrogen_shell_oscillator_strength(
 def _extended_hydrogen_shell_transition(
     lower_level: int, upper_level: int
 ) -> HydrogenLine:
-    """Construct a physical shell transition used by the merged reservoir."""
+    """Construct a shell transition above the tabulated n<=9 lines."""
 
     oscillator_strength = _extended_hydrogen_shell_oscillator_strength(
         lower_level, upper_level
@@ -480,47 +475,10 @@ def _maxwellian_rate_coefficient(
 def _reference_populations(
     atmosphere: Atmosphere,
     maximum_level: int,
-    merged_rydberg_maximum_level: int | None = None,
 ) -> tuple[FloatArray, FloatArray, FloatArray]:
-    physical_maximum = (
-        maximum_level
-        if merged_rydberg_maximum_level is None
-        else merged_rydberg_maximum_level
-    )
-    distribution = _atmosphere_level_distribution(atmosphere, physical_maximum)
+    distribution = _atmosphere_level_distribution(atmosphere, maximum_level)
     populations = distribution.population_density[:, :maximum_level]
     occupation = distribution.occupation_probability[:, :maximum_level]
-    if merged_rydberg_maximum_level is not None:
-        populations = np.column_stack(
-            (
-                populations,
-                np.sum(
-                    distribution.population_density[
-                        :, maximum_level:merged_rydberg_maximum_level
-                    ],
-                    axis=1,
-                ),
-            )
-        )
-        # The merged state's individual shell probabilities are retained in
-        # the rate aggregation.  This population-weighted value is diagnostic
-        # only; no physical transition is assigned this single probability.
-        merged_population = populations[:, -1]
-        merged_occupation = np.divide(
-            np.sum(
-                distribution.population_density[
-                    :, maximum_level:merged_rydberg_maximum_level
-                ]
-                * distribution.occupation_probability[
-                    :, maximum_level:merged_rydberg_maximum_level
-                ],
-                axis=1,
-            ),
-            merged_population,
-            out=np.zeros_like(merged_population),
-            where=merged_population > 0.0,
-        )
-        occupation = np.column_stack((occupation, merged_occupation))
     proton = np.ascontiguousarray(atmosphere.proton_density)
     tiny = np.finfo(np.float64).tiny
     return (
@@ -528,23 +486,6 @@ def _reference_populations(
         np.maximum(proton, tiny),
         np.ascontiguousarray(occupation),
     )
-
-
-def _validate_merged_rydberg_atom(
-    maximum_level: int,
-    merged_rydberg_maximum_level: int | None,
-    collision_maximum_level: int,
-) -> int:
-    """Validate the model atom and return its physical maximum shell."""
-
-    if merged_rydberg_maximum_level is None:
-        return maximum_level
-    if not maximum_level < merged_rydberg_maximum_level <= HM_MAX_BOUND_LEVEL:
-        raise ValueError(
-            "merged_rydberg_maximum_level must exceed maximum_level and not "
-            f"exceed the HM EOS limit ({HM_MAX_BOUND_LEVEL})"
-        )
-    return merged_rydberg_maximum_level
 
 
 def _excitation_rate_coefficient(
@@ -687,7 +628,7 @@ def _mihalas_high_n_excitation_rate_coefficient(
 def _mihalas_high_n_ionization_rate_coefficient(
     temperature: FloatArray, level: int
 ) -> FloatArray:
-    """Return the physical-shell rate underlying TLUSTY's merged ionization."""
+    """Return the TLUSTY/Mihalas collisional-ionization rate above the CCC atom."""
 
     temperature = np.asarray(temperature, dtype=np.float64)
     reduced_threshold = (
@@ -820,12 +761,9 @@ def solve_multilevel_hydrogen_statistical_equilibrium(
     collision_data: HydrogenElectronCollisionData,
     *,
     maximum_level: int = 8,
-    merged_rydberg_maximum_level: int | None = None,
     line_mean_intensity_nu: Mapping[tuple[int, int], ArrayLike] | None = None,
     continuum_wavelength_angstrom: ArrayLike | None = None,
     continuum_mean_intensity_lambda: ArrayLike | None = None,
-    collision_rate_multiplier: float = 1.0,
-    fix_continuum_departure: bool = False,
     _line_strength: float = 1.0,
     _return_rate_matrix: bool = False,
     _rate_matrix_transform=None,
@@ -836,26 +774,17 @@ def solve_multilevel_hydrogen_statistical_equilibrium(
     If no continuum field is supplied, a Planck field is used as well.  That
     mode is valuable as an exact detailed-balance regression: all departure
     coefficients must return unity even with Hummer--Mihalas populations.
-    When requested, the final bound state aggregates physical shells above
-    ``maximum_level`` through ``merged_rydberg_maximum_level``.
     """
 
     if not 2 <= maximum_level <= len(
         _TLUSTY_HYDROGEN_OSCILLATOR_STRENGTH
     ):
         raise ValueError("maximum_level must lie in [2, 20]")
-    physical_maximum_level = _validate_merged_rydberg_atom(
-        maximum_level,
-        merged_rydberg_maximum_level,
-        collision_data.maximum_level,
-    )
-    if not np.isfinite(collision_rate_multiplier) or collision_rate_multiplier < 0.0:
-        raise ValueError("collision_rate_multiplier must be finite and non-negative")
     lte_population, lte_proton, occupation = _reference_populations(
-        atmosphere, maximum_level, merged_rydberg_maximum_level
+        atmosphere, maximum_level
     )
     physical_distribution = _atmosphere_level_distribution(
-        atmosphere, physical_maximum_level
+        atmosphere, maximum_level
     )
     temperature = atmosphere.temperature
     electron_density = atmosphere.electron_density
@@ -897,8 +826,7 @@ def solve_multilevel_hydrogen_statistical_equilibrium(
                 radiative_up *= _line_strength
                 radiative_down *= _line_strength
             collisional_up = (
-                collision_rate_multiplier
-                * electron_density
+                electron_density
                 * _excitation_rate_coefficient(
                     collision_data,
                     temperature, lower, upper
@@ -912,85 +840,8 @@ def solve_multilevel_hydrogen_statistical_equilibrium(
             rate[:, lower - 1, upper - 1] += radiative_up + collisional_up
             rate[:, upper - 1, lower - 1] += radiative_down + collisional_down
 
-    if merged_rydberg_maximum_level is not None:
-        merged_index = maximum_level
-        merged_start = maximum_level + 1
-        merged_reference = lte_population[:, merged_index]
-        for lower in range(1, maximum_level + 1):
-            radiative_up_sum = np.zeros(n_depth, dtype=np.float64)
-            radiative_down_sum = np.zeros(n_depth, dtype=np.float64)
-            collisional_up_sum = np.zeros(n_depth, dtype=np.float64)
-            for upper in range(merged_start, physical_maximum_level + 1):
-                line = _extended_hydrogen_shell_transition(lower, upper)
-                field = supplied_line_fields.get((lower, upper))
-                if field is None:
-                    mean_intensity = _planck_nu_at_wavelength(
-                        line.wavelength_vacuum_angstrom, temperature
-                    )
-                else:
-                    mean_intensity = np.asarray(field, dtype=np.float64)
-                    if mean_intensity.shape != (n_depth,):
-                        raise ValueError(
-                            "each line mean intensity must have one value per depth"
-                        )
-                    if np.any(~np.isfinite(mean_intensity)) or np.any(
-                        mean_intensity < 0.0
-                    ):
-                        raise ValueError(
-                            "line mean intensities must be finite and non-negative"
-                        )
-                component_up, component_down = _bound_bound_radiative_rates(
-                    temperature,
-                    line,
-                    physical_distribution.population_density[:, lower - 1],
-                    physical_distribution.population_density[:, upper - 1],
-                    physical_distribution.occupation_probability[:, lower - 1],
-                    physical_distribution.occupation_probability[:, upper - 1],
-                    mean_intensity,
-                )
-                if field is not None and _line_strength != 1.0:
-                    component_up *= _line_strength
-                    component_down *= _line_strength
-                radiative_up_sum += component_up
-                radiative_down_sum += component_down * np.divide(
-                    physical_distribution.population_density[:, upper - 1],
-                    merged_reference,
-                    out=np.zeros(n_depth, dtype=np.float64),
-                    where=merged_reference > 0.0,
-                )
-                coefficient = _excitation_rate_coefficient(
-                    collision_data, temperature, lower, upper
-                )
-                collisional_up_sum += (
-                    electron_density
-                    * coefficient
-                    * np.clip(
-                        physical_distribution.occupation_probability[
-                            :, upper - 1
-                        ],
-                        0.0,
-                        1.0,
-                    )
-                )
-
-            collisional_up_sum *= collision_rate_multiplier
-            collisional_down_sum = (
-                collisional_up_sum
-                * _finite_population_ratio(
-                    lte_population[:, lower - 1], merged_reference
-                )
-            )
-            rate[:, lower - 1, merged_index] += (
-                radiative_up_sum + collisional_up_sum
-            )
-            rate[:, merged_index, lower - 1] += (
-                radiative_down_sum + collisional_down_sum
-            )
-
     if continuum_wavelength_angstrom is None:
-        continuum_wavelength = _default_continuum_wavelength(
-            physical_maximum_level
-        )
+        continuum_wavelength = _default_continuum_wavelength(maximum_level)
     else:
         continuum_wavelength = np.asarray(
             continuum_wavelength_angstrom, dtype=np.float64
@@ -1005,38 +856,14 @@ def solve_multilevel_hydrogen_statistical_equilibrium(
         atmosphere,
         np.ascontiguousarray(physical_distribution.population_density),
         lte_proton,
-        physical_maximum_level,
+        maximum_level,
         continuum_wavelength,
         continuum_mean,
     )
-    if merged_rydberg_maximum_level is not None:
-        merged_slice = slice(maximum_level, physical_maximum_level)
-        merged_reference = lte_population[:, maximum_level]
-        photo_up = np.column_stack(
-            (
-                photo_up[:, :maximum_level],
-                np.sum(
-                    photo_up[:, merged_slice]
-                    * physical_distribution.population_density[:, merged_slice],
-                    axis=1,
-                )
-                / merged_reference,
-            )
-        )
-        radiative_recombination = np.column_stack(
-            (
-                radiative_recombination[:, :maximum_level],
-                np.sum(radiative_recombination[:, merged_slice], axis=1),
-            )
-        )
     continuum_index = bound_state_count
     for level in range(1, maximum_level + 1):
-        collisional_ionization = (
-            collision_rate_multiplier
-            * electron_density
-            * _ionization_rate_coefficient(
-                collision_data, temperature, level
-            )
+        collisional_ionization = electron_density * _ionization_rate_coefficient(
+            collision_data, temperature, level
         )
         three_body_recombination = collisional_ionization * _finite_population_ratio(
             lte_population[:, level - 1], lte_proton
@@ -1049,40 +876,9 @@ def solve_multilevel_hydrogen_statistical_equilibrium(
             + three_body_recombination
         )
 
-    if merged_rydberg_maximum_level is not None:
-        merged_index = maximum_level
-        merged_start = maximum_level + 1
-        merged_reference = lte_population[:, merged_index]
-        weighted_ionization = np.zeros(n_depth, dtype=np.float64)
-        for level in range(merged_start, physical_maximum_level + 1):
-            coefficient = _ionization_rate_coefficient(
-                collision_data, temperature, level
-            )
-            weighted_ionization += (
-                physical_distribution.population_density[:, level - 1]
-                * coefficient
-            )
-        collisional_ionization = (
-            collision_rate_multiplier
-            * electron_density
-            * weighted_ionization
-            / merged_reference
-        )
-        three_body_recombination = (
-            collisional_ionization
-            * _finite_population_ratio(merged_reference, lte_proton)
-        )
-        rate[:, merged_index, continuum_index] += (
-            photo_up[:, merged_index] + collisional_ionization
-        )
-        rate[:, continuum_index, merged_index] += (
-            radiative_recombination[:, merged_index]
-            + three_body_recombination
-        )
-
     if _rate_matrix_transform is not None:
-        # Research hook (e.g. MALI preconditioning of the line rates); None
-        # leaves the assembled matrix untouched.
+        # MALI preconditioning of the line rates (_hot_mali); None leaves the
+        # assembled matrix untouched.
         rate = _rate_matrix_transform(rate)
     if _return_rate_matrix:
         return rate
@@ -1097,17 +893,11 @@ def solve_multilevel_hydrogen_statistical_equilibrium(
         # scaling when high HM levels are almost completely dissolved.
         matrix *= reference[depth][np.newaxis, :]
         right_hand_side = np.zeros(n_state, dtype=np.float64)
-        if fix_continuum_departure:
-            # Diagnostic closure only: pin b(H II)=1.  A restricted-NLTE
-            # calculation normally fixes the thermal/electron structure but
-            # still solves the hydrogen particle-conservation equation, as
-            # TLUSTY does when its atmospheric structure is held fixed.
-            matrix[-1] = 0.0
-            matrix[-1, -1] = reference[depth, -1]
-            right_hand_side[-1] = reference[depth, -1]
-        else:
-            matrix[-1] = reference[depth]
-            right_hand_side[-1] = active_density[depth]
+        # Restricted NLTE fixes the thermal/electron structure but still
+        # solves the hydrogen particle-conservation equation, as TLUSTY does
+        # when its atmospheric structure is held fixed.
+        matrix[-1] = reference[depth]
+        right_hand_side[-1] = active_density[depth]
         row_scale = np.max(np.abs(matrix), axis=1)
         matrix /= np.maximum(row_scale[:, np.newaxis], np.finfo(np.float64).tiny)
         right_hand_side /= np.maximum(row_scale, np.finfo(np.float64).tiny)
@@ -1127,16 +917,13 @@ def solve_multilevel_hydrogen_statistical_equilibrium(
     # Once an HM level contains less than 1e-60 of the active atomic density,
     # its departure coefficient is numerically undefined and spectroscopically
     # irrelevant.  Pin only those completely dissolved states to their LTE
-    # reference.  In the particle-conserving research closure, put the
+    # reference.  The particle-conserving closure puts the
     # sub-machine-precision normalization difference in the continuum.
     inactive = lte_population < active_density[:, np.newaxis] * 1.0e-60
     populations[:, :bound_state_count][inactive] = lte_population[inactive]
-    if fix_continuum_departure:
-        populations[:, continuum_index] = lte_proton
-    else:
-        populations[:, continuum_index] = (
-            active_density - np.sum(populations[:, :bound_state_count], axis=1)
-        )
+    populations[:, continuum_index] = (
+        active_density - np.sum(populations[:, :bound_state_count], axis=1)
+    )
     if np.any(populations[:, continuum_index] <= 0.0):
         raise NonphysicalPopulationError("statistical-equilibrium normalization removed the continuum")
 
@@ -1157,35 +944,18 @@ def solve_multilevel_hydrogen_statistical_equilibrium(
             np.max(np.abs(departure - 1.0))
         ),
         metadata={
-            "model_atom": (
-                f"H I n=1-{maximum_level} plus H II"
-                if merged_rydberg_maximum_level is None
-                else (
-                    f"H I n=1-{maximum_level}, merged "
-                    f"n={maximum_level + 1}-{merged_rydberg_maximum_level}, plus H II"
-                )
-            ),
+            "model_atom": f"H I n=1-{maximum_level} plus H II",
             "explicit_maximum_level": int(maximum_level),
             "ccc_maximum_level": int(collision_data.maximum_level),
             "collision_closure": (
                 f"CCC through n={collision_data.maximum_level}; "
                 "TLUSTY/Mihalas modified high-n excitation and ionization above CCC"
             ),
-            "merged_rydberg_maximum_level": merged_rydberg_maximum_level,
-            "merged_collision_closure": (
-                None
-                if merged_rydberg_maximum_level is None
-                else (
-                    f"CCC through n={collision_data.maximum_level}; "
-                    "TLUSTY/Mihalas modified high-n excitation and ionization beyond CCC"
-                )
-            ),
             "structure": "fixed LTE atmosphere and electron density",
             "atmosphere_structure_sha256": atmosphere_structure_fingerprint(
                 atmosphere
             ),
             "collision_data": collision_data.source,
-            "collision_rate_multiplier": float(collision_rate_multiplier),
             "radiation_field": (
                 "supplied line/continuum fields with local-Planck fallback"
             ),
@@ -1193,12 +963,8 @@ def solve_multilevel_hydrogen_statistical_equilibrium(
                 "HM LTE reference populations and exact local detailed balance"
             ),
             "continuum_population_closure": (
-                "diagnostic H II departure coefficient fixed to unity"
-                if fix_continuum_departure
-                else (
-                    "total active hydrogen conserved with variable H II; "
-                    "thermal and electron structure prescribed"
-                )
+                "total active hydrogen conserved with variable H II; "
+                "thermal and electron structure prescribed"
             ),
         },
     )
@@ -1308,7 +1074,6 @@ def _prepare_continuum_transfer_problem(
     atmosphere: Atmosphere,
     wavelength_angstrom: ArrayLike,
     maximum_level: int,
-    merged_rydberg_maximum_level: int | None = None,
 ) -> _ContinuumTransferProblem:
     """Separate LTE hydrogen bound-free opacity from the thermal background."""
 
@@ -1321,20 +1086,15 @@ def _prepare_continuum_transfer_problem(
         or np.any(np.diff(wavelength) <= 0.0)
     ):
         raise ValueError("continuum wavelength must be a positive increasing grid")
-    physical_maximum_level = (
-        maximum_level
-        if merged_rydberg_maximum_level is None
-        else merged_rydberg_maximum_level
-    )
     lte_absorption = hydrogen_continuum_mass_absorption_coefficient(
         atmosphere,
         wavelength,
-        maximum_level=physical_maximum_level,
+        maximum_level=maximum_level,
         include_electron_scattering=False,
         include_rayleigh_scattering=False,
     )
     physical_distribution = _atmosphere_level_distribution(
-        atmosphere, physical_maximum_level
+        atmosphere, maximum_level
     )
     frequency = _LIGHT_SPEED_ANGSTROM_PER_SECOND / wavelength
     temperature = atmosphere.temperature[np.newaxis, :]
@@ -1344,19 +1104,13 @@ def _prepare_continuum_transfer_problem(
         / (BOLTZMANN * temperature)
     )
     exp_minus = np.exp(-np.minimum(exponent, 745.0))
-    bound_state_count = maximum_level + int(
-        merged_rydberg_maximum_level is not None
-    )
     coefficient = np.zeros(
-        (wavelength.size, atmosphere.n_depth, bound_state_count), dtype=np.float64
+        (wavelength.size, atmosphere.n_depth, maximum_level), dtype=np.float64
     )
     density = atmosphere.mass_density[np.newaxis, :]
-    for level in range(1, physical_maximum_level + 1):
+    for level in range(1, maximum_level + 1):
         cross_section = _photoionization_cross_section(level, frequency)
-        state_index = (
-            level - 1 if level <= maximum_level else maximum_level
-        )
-        coefficient[:, :, state_index] += (
+        coefficient[:, :, level - 1] += (
             cross_section[:, np.newaxis]
             * physical_distribution.population_density[
                 np.newaxis, :, level - 1
@@ -1517,7 +1271,6 @@ def _prepare_line_transfer_problem(
     atmosphere: Atmosphere,
     line: HydrogenLine,
     maximum_level: int,
-    merged_rydberg_maximum_level: int | None = None,
 ) -> _LineTransferProblem:
     wavelength = _line_grid(line)
     return _LineTransferProblem(
@@ -1526,15 +1279,10 @@ def _prepare_line_transfer_problem(
             atmosphere,
             wavelength,
             maximum_level,
-            merged_rydberg_maximum_level,
         ),
         lte_line_opacity=_lte_line_opacity(atmosphere, wavelength, line),
         lower_state_index=line.lower_level - 1,
-        upper_state_index=(
-            line.upper_level - 1
-            if line.upper_level <= maximum_level
-            else maximum_level
-        ),
+        upper_state_index=line.upper_level - 1,
     )
 
 
@@ -1631,10 +1379,8 @@ def remap_multilevel_hydrogen_state(
             "explicit_maximum_level", state.departure_coefficient.shape[1]
         )
     )
-    merged_value = state.metadata.get("merged_rydberg_maximum_level")
-    merged_maximum = None if merged_value is None else int(merged_value)
     lte_population, lte_proton, _ = _reference_populations(
-        atmosphere, maximum_level, merged_maximum
+        atmosphere, maximum_level
     )
     if lte_population.shape != state.departure_coefficient.shape:
         raise ValueError("NLTE state and target atmosphere model atoms differ")
@@ -1744,7 +1490,6 @@ def hydrogen_nlte_transfer_coefficients(
     _cache=None,
     _allow_signed_continuum=False,
     maximum_level: int = 8,
-    merged_rydberg_maximum_level: int | None = None,
     include_lines: bool = True,
     include_lyman: bool = True,
     include_balmer: bool = True,
@@ -1790,21 +1535,14 @@ def hydrogen_nlte_transfer_coefficients(
     state_explicit_maximum = int(
         nlte_state.metadata.get("explicit_maximum_level", maximum_level)
     )
-    state_merged_maximum = nlte_state.metadata.get("merged_rydberg_maximum_level")
-    if merged_rydberg_maximum_level is None and state_merged_maximum is not None:
-        merged_rydberg_maximum_level = int(state_merged_maximum)
     maximum_level = min(maximum_level, state_explicit_maximum)
-    expected_bound_states = maximum_level + int(
-        merged_rydberg_maximum_level is not None
-    )
-    if nlte_state.departure_coefficient.shape[1] < expected_bound_states:
+    if nlte_state.departure_coefficient.shape[1] < maximum_level:
         raise ValueError("NLTE state does not cover the requested model atom")
 
-    continuum_problem = _cached_transfer(_cache, ('h-continuum', maximum_level, merged_rydberg_maximum_level), lambda: _prepare_continuum_transfer_problem(
+    continuum_problem = _cached_transfer(_cache, ('h-continuum', maximum_level), lambda: _prepare_continuum_transfer_problem(
         atmosphere,
         wavelength,
         maximum_level,
-        merged_rydberg_maximum_level,
     ))
     continuum_absorption, continuum_emissivity = _nlte_continuum_terms(
         continuum_problem,
@@ -1828,18 +1566,13 @@ def hydrogen_nlte_transfer_coefficients(
 
     line_opacity = np.zeros_like(continuum_absorption)
     line_emissivity = np.zeros_like(continuum_absorption)
-    physical_maximum = (
-        maximum_level
-        if merged_rydberg_maximum_level is None
-        else merged_rydberg_maximum_level
-    )
     profile_maximum = {1: 21, 2: 22, 3: 22, 4: 14}
     suppressed_line_inversions = 0
     planck = continuum_problem.planck_lambda
     for lower in enabled_lower_levels if include_lines else ():
         for upper in range(
             lower + 1,
-            min(physical_maximum, profile_maximum[lower]) + 1,
+            min(maximum_level, profile_maximum[lower]) + 1,
         ):
             line = (
                 hydrogen_shell_transition(lower, upper)
@@ -1859,9 +1592,7 @@ def hydrogen_nlte_transfer_coefficients(
                 atmosphere,
                 line,
                 nlte_state.departure_coefficient,
-                upper_state_index=(
-                    upper - 1 if upper <= maximum_level else maximum_level
-                ),
+                upper_state_index=upper - 1,
                 suppress_population_inversion=True,
             )
             suppressed_line_inversions += int(

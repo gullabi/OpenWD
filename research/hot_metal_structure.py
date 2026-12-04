@@ -14,7 +14,7 @@ the PG 1159 hybrid temperature correction:
 
 Inside the temperature loop all departure coefficients (H/He and metal) are
 held fixed and the LTE references follow the trial temperature. The setup is
-captured from ``explore_hot_composition.py`` so the atoms, data and abundances
+captured from ``g191b2b_composition_screen.py`` so the atoms, data and abundances
 are exactly those of the converged trace-metal run being continued.
 
 The ``audit`` command only evaluates the energy balance of a saved state.
@@ -53,7 +53,7 @@ class _Captured(Exception):
 
 def capture_setup(runner_arguments):
     """Run the composition runner up to its solver call and return its inputs."""
-    import explore_hot_composition as ehc
+    import g191b2b_composition_screen as ehc
     captured = {}
 
     def capture(atmosphere, background, abundances, wave, **options):
@@ -62,7 +62,7 @@ def capture_setup(runner_arguments):
         raise _Captured
     original, ehc.solve_hot_trace_metals = ehc.solve_hot_trace_metals, capture
     saved_argv = sys.argv
-    sys.argv = ['explore_hot_composition.py'] + list(runner_arguments)
+    sys.argv = ['g191b2b_composition_screen.py'] + list(runner_arguments)
     try:
         ehc.main()
     except _Captured:

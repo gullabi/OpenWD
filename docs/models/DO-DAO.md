@@ -89,9 +89,9 @@ metals. `--quality standard` (40 depths) takes about 3 h in total.
 | `maximum_hydrogen_level` | 8 | `DAOConfig` only: highest explicit H I shell (2–20). |
 | `population_maximum_iterations` | 120 | Iteration limit for each continuation stage. |
 | `population_tolerance` | 1e-4 | Largest relative population change at convergence (at most 1e-3). |
-| `hydrogenic_collision_model` | `"tlusty-mihalas"` | He II collision rates; or `"ccc-scaled"`. |
+| `helium_ii_collision_model` | `"tlusty-mihalas"` | He II collision rates; or `"ccc-scaled"` (hydrogen CCC rates scaled to Z = 2). |
 | `helium_i_profile` | `"Tremblay26.txt"` | He I line-profile table; or `"Beauchamp25_LD.txt"`, `"Beauchamp25_NLD.txt"`. |
-| `helium_ii_interpolation` | `"series-adaptive"` | He II profile interpolation; or `"synspec-quadratic"`, `"log-bilinear"`. |
+| `helium_ii_interpolation` | `"series-adaptive"` | He II profile interpolation; or `"synspec-quadratic"`. |
 
 ## Physics
 
@@ -117,6 +117,10 @@ metals. `--quality standard` (40 depths) takes about 3 h in total.
   sections through n = 8 and TLUSTY/Mihalas rates above. He I collision fits
   and He II hydrogenic rates come from TLUSTY (Hubeny & Lanz 2017).
   Transitions without a computed radiation field use J = B (Planck).
+- **Infrared He I lines.** The emergent spectrum also has the infrared He I
+  lines of the DB module (10830, 20581 and the n = 3 series) with the
+  converged departure coefficients of their terms or superlevels. The rate
+  equations keep these transitions at J = B.
 - **Line profiles.** He I uses the profiles of Tremblay et al. (2026), He II
   the tables of Schöning & Butler (1989), and hydrogen the Stark profiles of
   Tremblay & Bergeron (2009). Above the He II table densities (log Ne > 17.17
@@ -127,7 +131,11 @@ metals. `--quality standard` (40 depths) takes about 3 h in total.
   own He II call (FAC = 1) keeps only 0.48 of the line strength there.
 - **Initialization.** The calculation first converges an LTE atmosphere. It
   then increases the NLTE contribution from 0 to 1 in steps and converges the
-  atmosphere at each step (Auer & Mihalas 1969; Hubeny & Lanz 2017).
+  atmosphere at each step (Auer & Mihalas 1969; Hubeny & Lanz 2017). The LTE
+  atmosphere resolves the narrow He II and He I resonance line cores, as the
+  NLTE equations do. With coarse core sampling, the 42,000 K seed put its thin
+  layers 2–5 kK too hot, on the wrong side of a thermal fold, and the first
+  (0% NLTE) stage never converged.
 - **Convergence checks.** A model passes when the population change is below
   `population_tolerance` and all five atmosphere checks pass: all-depth flux
   (3e-3), local energy balance (3e-3), temperature stationarity (3e-4),
@@ -224,6 +232,7 @@ He II 32, 3 angles, one thread). They are tested points, not a validated grid.
 
 | Model | Teff (K) | log g | log10 N(H)/N(He) | Time |
 | --- | ---: | ---: | ---: | ---: |
+| DO | 42000 | 8.0 | pure He | 0.9 h |
 | DO | 50000 | 8.0 | pure He | 1.7 h |
 | DO | 55000 | 8.0 | pure He | 2.1 h |
 | DO | 60000 | 8.0 | pure He | 1.2 h |

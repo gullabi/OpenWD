@@ -30,7 +30,7 @@ the two exposures, and merges all orders with inverse-variance weights on a
 ## Models and figure
 
 ```bash
-python run_model.py results/default-sr --with-sr               # current default, with Sr
+python run_model.py results/default-sr --with-sr               # default physics, with Sr
 python -I plot_figure.py lspmj0207_hires_merged.npz results/default-sr lspmj0207-hires
 ```
 
@@ -42,12 +42,12 @@ window, the data are scaled to the model times a quadratic, so the windows
 test line contrasts, not the pseudo-continuum level.
 
 `compare_hires.py` overlays several models in smaller diagnostic windows,
-for example the earlier Stout data against the current default:
+for example the models without and with Sr:
 
 ```bash
-python run_model.py results/stout --strong-line-data stout     # Stout data, no Sr
+python run_model.py results/default                            # no Sr
 python -I compare_hires.py lspmj0207_hires_merged.npz compare.png \
-  "results/stout=Stout strong-line data, no Sr" "results/default-sr=Default with Sr"
+  "results/default=Default, no Sr" "results/default-sr=Default with Sr"
 ```
 
 `score_lines.py` gives the line scores of the Sr note.

@@ -28,19 +28,6 @@ def patterns():
             pattern("2p6.4f.(2Fo<7/2>)")]
 
 
-def test_native_pseudo_voigt_matches_numpy(native, monkeypatch):
-    rng = np.random.default_rng(914)
-    for _ in range(80):
-        center = rng.uniform(100., 100000.)
-        sigma, gamma = 10. ** rng.uniform(-7, 2, 2)
-        wave = center + np.r_[0., np.geomspace(1.e-8, 1000., 120)]
-        reference = metals._pseudo_voigt_profile_per_angstrom(wave, center, sigma, gamma)
-        # The manifold path uses the exact Voigt core; check the C kernel itself.
-        actual = np.empty_like(wave)
-        native.pseudo_voigt_profile(wave, center, sigma, gamma, actual)
-        np.testing.assert_allclose(actual, reference, rtol=2.e-13, atol=1.e-290)
-
-
 @pytest.mark.parametrize("lower_index", [None, 2, 0])
 @pytest.mark.parametrize("maximum_beta", [0.013, 1.3, 7.13, np.inf])
 def test_native_manifold_profile_matches_numpy(native, patterns, monkeypatch,
@@ -66,19 +53,6 @@ def test_native_manifold_profile_matches_numpy(native, patterns, monkeypatch,
                                    atol=2.e-10*np.max(reference))
 
 
-def test_native_voigt_rejects_invalid_buffers(native):
-    out = np.empty(5)
-    with pytest.raises(TypeError):
-        native.pseudo_voigt_profile(np.ones(5, dtype=np.float32), 5., .1, .2, out)
-    with pytest.raises(ValueError):
-        native.pseudo_voigt_profile(np.ones(10)[::2], 5., .1, .2, out)
-    with pytest.raises(ValueError):
-        native.pseudo_voigt_profile(np.ones(4), 5., .1, .2, out)
-    out.flags.writeable = False
-    with pytest.raises((ValueError, BufferError)):
-        native.pseudo_voigt_profile(np.ones(5), 5., .1, .2, out)
-
-
 def test_native_bins_reject_invalid_shapes_and_nonfinite_tracks(native):
     shift = np.array([[0., 1.], [0., 2.], [0., 3.]])
     weight = np.full_like(shift, .5)
@@ -98,56 +72,14 @@ def test_native_bins_reject_invalid_shapes_and_nonfinite_tracks(native):
         native.stark_manifold_bins(*args)
 
 
-@pytest.mark.parametrize("coarse_size", [0, 7])
-def test_native_finish_matches_interpolation_at_edges(native, coarse_size):
-    center, fine_step, coarse_step, fine_half = 5000., .125, 2., .43
-    wave = center + np.array([-100., -6., -3., -.43, -.2, 0., .2, .43,
-                               .5, 3., 6., 100., np.inf, -np.inf, np.nan])
-    fine = np.array([.2, -.00001, .3, .8, .3, -.00001, .2])
-    coarse = np.linspace(.001, .01, coarse_size)
-    impact = metals._pseudo_voigt_profile_per_angstrom(wave, center, .03, .04)
-    reference = .2 * impact
-    inside = np.abs(wave-center) <= fine_half
-    reference[inside] += np.interp(
-        wave[inside]-center, fine_step*(np.arange(7)-3),
-        np.maximum(fine, 0.)/fine_step)
-    if coarse_size:
-        reference[~inside] += np.interp(
-            wave[~inside]-center, coarse_step*(np.arange(coarse_size)-coarse_size//2),
-            coarse/coarse_step) + .7*impact[~inside]
-    output = np.empty_like(wave)
-    native.stark_profile_finish(wave, fine, coarse, center, .03, .04,
-                               fine_step, coarse_step, fine_half, .2, .7, .9, output)
-    np.testing.assert_allclose(output, reference/.9, rtol=2.e-13, atol=1.e-16)
-
-
-def test_native_finish_rejects_invalid_buffers(native):
-    args = [np.ones(5), np.ones(7), np.ones(3), 5., .1, .2,
-            .1, 1., .3, .2, .7, .9, np.empty(5)]
-    for index, replacement in [(0, np.ones(5, dtype=np.float32)),
-                                (1, np.ones(6)), (2, np.ones(4)),
-                                (6, 0.), (11, 0.), (12, np.empty(4))]:
-        invalid = list(args)
-        invalid[index] = replacement
-        with pytest.raises((TypeError, ValueError)):
-            native.stark_profile_finish(*invalid)
-    args[-1].flags.writeable = False
-    with pytest.raises((ValueError, BufferError)):
-        native.stark_profile_finish(*args)
-
-
-@pytest.mark.parametrize("kernel", ["pseudo_voigt_profile", "stark_manifold_bins",
-                                    "stark_profile_finish"])
+@pytest.mark.parametrize("kernel", ["frequency_voigt_profile", "stark_manifold_bins"])
 def test_native_kernels_release_buffers_on_success_and_failure(native, kernel):
-    if kernel == "pseudo_voigt_profile":
+    if kernel == "frequency_voigt_profile":
         original = [np.ones(5), 5., .1, .2, np.empty(5)]
-    elif kernel == "stark_manifold_bins":
+    else:
         original = [np.arange(6., dtype=float).reshape(3, 2), np.full((3, 2), .5),
                     np.zeros((3, 2)), np.full((3, 2), .5), np.array([.4, .6]),
                     np.ones(2), -1., .3, .1, 1., 0., np.empty(7), np.empty(7)]
-    else:
-        original = [np.ones(5), np.ones(7), np.ones(3), 5., .1, .2,
-                    .1, 1., .3, .2, .7, .9, np.empty(5)]
     indices = [i for i, value in enumerate(original) if isinstance(value, np.ndarray)]
     for failure in [None, *indices]:
         args = list(original)

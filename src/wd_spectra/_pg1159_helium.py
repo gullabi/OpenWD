@@ -68,8 +68,9 @@ class CoupledHeliumNLTEModel:
 
     The 14-term neutral atom, hydrogenic He II shells, and He III share one
     statistical-equilibrium matrix and one particle-conservation equation.
-    The temperature-dependent HM EOS is rebuilt between outer iterations;
-    NLTE charge feedback into that EOS is deliberately still disabled.
+    The temperature-dependent HM EOS is rebuilt between outer iterations
+    without NLTE charge feedback; :class:`~wd_spectra.pg1159.PG1159NLTEModel`
+    applies the He/C/O charge feedback.
     """
 
     collision_data: HydrogenElectronCollisionData
@@ -187,20 +188,3 @@ class CoupledHeliumNLTEModel:
             ),
             include_helium_ii_lines=lines and self.include_helium_ii_lines,
         )
-
-    def perturbed_transfer_coefficients(
-        self,
-        atmosphere: Atmosphere,
-        state: Any,
-        wavelength_angstrom: FloatArray,
-        fractional_temperature_step: float,
-    ) -> NLTETransferCoefficients:
-        if not isinstance(state, CoupledHeliumNLTEState):
-            raise TypeError("CoupledHeliumNLTEModel requires a coupled helium state")
-        hotter = self.rebuild_atmosphere(
-            atmosphere,
-            (1.0 + fractional_temperature_step) * atmosphere.temperature,
-            state,
-        )
-        mapped_state = remap_coupled_helium_state(hotter, state)
-        return self.transfer_coefficients(hotter, wavelength_angstrom, mapped_state)

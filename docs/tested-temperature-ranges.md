@@ -73,10 +73,10 @@ See the [DQ guide](models/DQ.md). Each DQ run must also pass the independent
 | Points | Settings | Evidence |
 | --- | --- | --- |
 | J1235: 9347/8.041, log N(C)/N(He) = −4.107 | standard | Canary `dq-j1235` |
-| 23 DQs, 5786–9347 K, Koester & Kepler (2019) parameters | standard; also `swan_helium_broadening="exomol-weisskopf"` | Cold starts, all converged; compared with SDSS |
+| J1235, J0916, J0940, J0929, J1225, J1201: 5953–9347 K, Koester & Kepler (2019) parameters | standard | Cold starts, all converged; compared with SDSS |
 
-The spectra agree well with SDSS above about 7000 K and acceptably down to
-6300 K. Cooler DQs and peculiar DQs are converged but not reproduced (see the
+The spectra agree well with SDSS above about 7000 K. Below that the Swan
+bands are too deep, and peculiar DQs are not reproduced (see the
 [DQ guide](models/DQ.md#validation)).
 
 ## DO and DAO
@@ -85,7 +85,7 @@ Paper range: 40,000–90,000 K. See the [DO/DAO guide](models/DO-DAO.md).
 
 | Points | Settings | Evidence |
 | --- | --- | --- |
-| DO: 50000, 55000, 60000, 70000, 90000, 120000 / 8.0 | standard | Cold starts; canary `do-50000` |
+| DO: 42000, 50000, 55000, 60000, 70000, 90000, 120000 / 8.0 | standard | Cold starts; canary `do-50000` |
 | DAO: 40000/7.0 and 40000/8.0 (log N(H)/N(He) = 0); 60000/8.0 and 100000/8.0 (log N(H)/N(He) = 2) | standard | Cold starts; canary `dao-60000` |
 | Hot DA, GD 153: 40204/7.82, log N(H)/N(He) = 6 | standard; production with H8 and H20 | Cold starts |
 | Trace metals, G191-B2B: 52500/7.53, N(He)/N(H) = 1e-5 | standard and production | Cold start of host and metals |
@@ -110,6 +110,19 @@ Paper range: 10,000–30,000 K. See the [D6 guide](models/D6.md).
 | --- | --- | --- |
 | SDSS J1637+3631: 15680/6.3 | standard | Canary `d6-j1637` |
 | J1235−3752: 18625/7.0 | standard | Cold start |
+
+## Warm DQ
+
+Paper range: 12,600–24,500 K, log g 8.33–9.05. See the
+[warm DQ guide](models/WarmDQ.md#validation).
+
+| Points | Settings | Evidence |
+| --- | --- | --- |
+| C+H: 12603/8.71, 13574/8.86, 14323/8.43, 14655/8.91, 14964/8.92, 15080/8.98, 15193/9.00, 15682/8.92, 16338/9.05, 18315/8.65, 20721/8.82, 21851/8.84, 22353/8.88, 22567/8.81; log C/H −0.01 to 3.00 | standard, convective | Canary `warm-dq-j1215`; cold starts, 1.2–2.3 h; DESI and SDSS comparisons at published parameters |
+| C/He: 14611/8.78 ([C/He] −1.82), 14772/8.87 (+0.30), 16131/8.93 (−0.10), 24483/8.33 (+2.0) | standard, convective | Cold starts, 1.7–2.7 h; SDSS comparisons at published parameters |
+
+Magnetic and radiative (`mixing_length_alpha=None`) atmospheres are not
+among the tested points.
 
 ## DAH
 

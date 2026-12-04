@@ -300,8 +300,10 @@ def _translated_profile(
     wavelength: FloatArray,
     frequency_shift_hz: float,
     values: FloatArray | None = None,
+    *,
+    dispersion_center_hz: float | None = None,
 ) -> FloatArray:
-    """Sample a template at equal frequency detuning from a shifted center."""
+    """Sample a shifted profile, optionally continuing its dispersion wings."""
 
     values = template.mass_absorption_coefficient if values is None else values
     frequency = LIGHT_SPEED / (wavelength * 1.0e-8) - frequency_shift_hz
@@ -310,13 +312,22 @@ def _translated_profile(
     source = LIGHT_SPEED / frequency[valid] / 1.0e-8
     mesh = template.wavelength_angstrom
     inside = (source >= mesh[0]) & (source <= mesh[-1])
-    if not np.any(inside):
-        return result
-    target = np.flatnonzero(valid)[inside]
-    position = source[inside]
-    index = np.clip(np.searchsorted(mesh, position) - 1, 0, mesh.size - 2)
-    weight = ((position - mesh[index]) / (mesh[index + 1] - mesh[index]))[:, np.newaxis]
-    result[target] = (1.0 - weight) * values[index] + weight * values[index + 1]
+    valid_nodes = np.flatnonzero(valid)
+    if np.any(inside):
+        position = source[inside]
+        index = np.clip(np.searchsorted(mesh, position) - 1, 0, mesh.size - 2)
+        weight = ((position - mesh[index]) / (mesh[index + 1] - mesh[index]))[:, np.newaxis]
+        result[valid_nodes[inside]] = (1.0 - weight) * values[index] + weight * values[index + 1]
+    if dispersion_center_hz is not None:
+        # Match the sampled value at each endpoint to the inverse-detuning
+        # Faraday wing. It still applies where the translated source frequency
+        # is nonpositive, on the low-frequency side of the shifted component.
+        blue = valid_nodes[source < mesh[0]]
+        red = np.concatenate((valid_nodes[source > mesh[-1]], np.flatnonzero(~valid)))
+        for nodes, edge in ((blue, 0), (red, -1)):
+            edge_detuning = LIGHT_SPEED / (mesh[edge] * 1.0e-8) - dispersion_center_hz
+            detuning = frequency[nodes] - dispersion_center_hz
+            result[nodes] = (edge_detuning / detuning)[:, np.newaxis] * values[edge]
     return result
 
 
@@ -397,14 +408,13 @@ def _doppler_smoothed_cdf(
 
 def _motional_stark_template(
     template: BalmerLineTemplate,
-    rest_frequency: float,
     component_frequency: float,
     shift_hz: FloatArray | None,
     temperature: FloatArray,
     dispersion: bool,
     profile: tuple[FloatArray, FloatArray] | None = None,
 ) -> BalmerLineTemplate:
-    """The motional kernel of one component as a template about ``rest_frequency``.
+    """Sample a component's motional kernel in its physical frequency frame.
 
     With ``profile`` (``MotionalStarkTable.profile_at``: knots [A from the
     component] and cumulative strength) the exact F-averaged profile, convolved
@@ -413,35 +423,61 @@ def _motional_stark_template(
     F = 0 line, and it is cell-averaged on the mesh, so the area is kept.
     """
 
+    from ._compat import trapezoid
+
     if template.strength is None:
         raise ValueError("the motional kernel needs a template with its line strength")
     sigma = component_frequency * np.sqrt(BOLTZMANN * temperature / HYDROGEN_MASS) / LIGHT_SPEED
     wide = 8.0 * sigma.max()
-    # Empty nodes out to 900 and 25000 A (as the zero-field templates) carry the
-    # dispersion (Faraday) wing, which falls off only as 1/detuning.
-    blue, red = LIGHT_SPEED / 9.0e-6 - rest_frequency, rest_frequency - LIGHT_SPEED / 2.5e-4
-    if profile is None:
-        tail = np.geomspace(sigma.min(), wide + 20.0 * np.abs(shift_hz).max(), 300)
-        side = -1.0 if shift_hz[0] < 0.0 else 1.0  # s has the sign of Delta alpha at every depth
-        detuning = np.unique(np.concatenate((
-            np.arange(-wide, wide, sigma.min() / 4.0), side * tail,
-            -np.geomspace(wide, blue, 150), np.geomspace(wide, red, 150))))
-        opacity = template.strength[np.newaxis, :] * motional_stark_profile(
-            detuning[:, np.newaxis], sigma[np.newaxis, :], shift_hz[np.newaxis, :])
-    else:
+    if profile is not None:
         # knots in Hz from the component, positive towards lower frequency (red)
         knots = component_frequency - LIGHT_SPEED / (
             (LIGHT_SPEED / component_frequency / 1.0e-8 + profile[0]) * 1.0e-8)
+        blue = max(wide, LIGHT_SPEED / 9.0e-6 - component_frequency)
+        red = max(wide, component_frequency - LIGHT_SPEED / 2.5e-4)
         tail = np.geomspace(sigma.min(), wide + np.abs(knots).max(), 300)
         detuning = np.unique(np.concatenate((
             np.arange(-wide, wide, sigma.min() / 4.0), -tail, tail,
             -np.geomspace(wide, blue, 150), np.geomspace(wide, red, 150), knots.ravel())))
         # knots of different depths can nearly coincide; keep nodes at least 1e-6 Doppler widths apart
         detuning = detuning[np.concatenate(([True], np.diff(detuning) > 1.0e-6 * sigma.min()))]
+        detuning = detuning[detuning < component_frequency]
+        mesh, distinct = np.unique(
+            LIGHT_SPEED / (component_frequency - detuning) / 1.0e-8, return_index=True
+        )
+        detuning = detuning[distinct]
         edges = np.concatenate((detuning[:1], 0.5 * (detuning[1:] + detuning[:-1]), detuning[-1:]))
         opacity = template.strength[np.newaxis, :] * np.diff(
             _doppler_smoothed_cdf(edges, knots, profile[1], sigma), axis=0) / np.diff(edges)[:, np.newaxis]
-    mesh = LIGHT_SPEED / (rest_frequency - detuning) / 1.0e-8
+        return BalmerLineTemplate(
+            mesh, opacity, frequency_hilbert_dispersion(mesh, opacity) if dispersion else None)
+    tail_extent = wide + 20.0 * np.abs(shift_hz).max()
+    if not np.isfinite(tail_extent):
+        raise ValueError("motional Stark width must be finite")
+    # Cover at least 900--25000 A for dispersion. Extend on the broadened side
+    # as needed while keeping every red-tail node at a positive photon frequency.
+    blue = max(wide, LIGHT_SPEED / 9.0e-6 - component_frequency)
+    red = max(wide, component_frequency - LIGHT_SPEED / 2.5e-4)
+    side = -1.0 if shift_hz[0] < 0.0 else 1.0
+    if side < 0.0:
+        blue = max(blue, tail_extent)
+    else:
+        tail_extent = min(tail_extent, np.nextafter(component_frequency, 0.0))
+        red = max(red, tail_extent)
+    tail = np.geomspace(sigma.min(), tail_extent, 300)
+    detuning = np.unique(np.concatenate((
+        np.arange(-wide, wide, sigma.min() / 4.0), side * tail,
+        -np.geomspace(wide, blue, 150), np.geomspace(wide, red, 150))))
+    mesh, distinct = np.unique(
+        LIGHT_SPEED / (component_frequency - detuning) / 1.0e-8, return_index=True
+    )
+    detuning = detuning[distinct]
+    profile = motional_stark_profile(
+        detuning[:, np.newaxis], sigma[np.newaxis, :], shift_hz[np.newaxis, :])
+    # Keep the component's oscillator strength when the mathematical red tail
+    # would extend past zero photon frequency.
+    area = trapezoid(profile, detuning, axis=0)
+    opacity = profile * (template.strength / area)[np.newaxis, :]
     return BalmerLineTemplate(
         mesh, opacity, frequency_hilbert_dispersion(mesh, opacity) if dispersion else None)
 
@@ -512,6 +548,66 @@ def _stimulated_emission_ratio(
     )
 
 
+def _motional_stark_field_bracket(
+    table: MotionalStarkTable, field: float,
+) -> tuple[float, float, float] | None:
+    """Bracket the field by model samples for a continuous kernel transition."""
+
+    if not table.profiles:
+        return None  # Legacy second-order-only tables keep their original selection.
+    grid = np.union1d(table.field_megagauss, table.profile_field_megagauss)
+    if grid.size < 2:
+        return None
+    # Join the boundary samples to the existing Stark fallback over one grid
+    # interval without extrapolating the tabulated coefficients or profiles.
+    grid = np.r_[grid[0] - (grid[1] - grid[0]), grid, grid[-1] + (grid[-1] - grid[-2])]
+    upper = int(np.searchsorted(grid, field))
+    if upper == 0 or upper == grid.size or grid[upper] == field:
+        return None
+    left, right = grid[upper - 1], grid[upper]
+    return float(left), float(right), float((field - left) / (right - left))
+
+
+def _motional_stark_kernels(
+    table: MotionalStarkTable,
+    labels: ArrayLike,
+    field: float,
+    temperature: FloatArray,
+    bracket: tuple[float, float, float] | None,
+    motional_scale: float,
+) -> tuple[tuple[float, float, tuple[FloatArray, FloatArray] | None], ...]:
+    """Return weights, polarizabilities and profiles for the local component."""
+
+    def lookup(sample: float) -> tuple[float, tuple[FloatArray, FloatArray] | None]:
+        delta_alpha = table.delta_alpha_at(labels, sample)
+        profile = None if np.isfinite(delta_alpha) else table.profile_at(labels, sample, temperature)
+        return delta_alpha, profile
+
+    def contributions(fraction, delta_alpha, profile):
+        if profile is None or motional_scale >= 1.0:
+            return ((fraction, delta_alpha, profile),)
+        doppler = ((fraction * (1.0 - motional_scale), 0.0, None),)
+        if motional_scale == 0.0:
+            return doppler
+        return doppler + ((fraction * motional_scale, delta_alpha, profile),)
+
+    if bracket is None:
+        return contributions(1.0, *lookup(field))
+    left, right, fraction = bracket
+    left_alpha, left_profile = lookup(left)
+    right_alpha, right_profile = lookup(right)
+    if np.isfinite(left_alpha) and np.isfinite(right_alpha):
+        return ((1.0, (1.0 - fraction) * left_alpha + fraction * right_alpha, None),)
+    if not (np.isfinite(left_alpha) or np.isfinite(right_alpha)):
+        if left_profile is None and right_profile is None:
+            return ((1.0, np.nan, None),)
+        if left_profile is not None and right_profile is not None:
+            profile = table.profile_at(labels, field, temperature)
+            if profile is not None:
+                return contributions(1.0, np.nan, profile)
+    return contributions(1.0 - fraction, left_alpha, left_profile) + contributions(fraction, right_alpha, right_profile)
+
+
 def h2db_balmer_manifolds(
     atmosphere: Atmosphere,
     wavelength_angstrom: ArrayLike,
@@ -535,11 +631,11 @@ def h2db_balmer_manifolds(
     emission) to the zero-field line strength at each depth before ray-angle
     factors are applied.
 
-    With ``motional_stark_table`` every component it lists at this field takes
-    the motional Stark kernel with its shift scaled by ``motional_scale`` (0:
-    Doppler only) in place of the zero-field Stark template: the second-order
-    exponential, or the exact profile where second order fails (its
-    wavelength offsets scaled by ``motional_scale``).
+    The motional Stark table supplies second-order or tabulated kernels.
+    Between samples that select different kernels, blend their opacity and
+    dispersion at the current component frequency. ``motional_scale`` scales
+    the shifts. For a tabulated profile below unit scale it also interpolates
+    from the unperturbed Doppler kernel to the tabulated strength distribution.
     """
 
     wavelength = _validate_grid(wavelength_angstrom)
@@ -553,6 +649,10 @@ def h2db_balmer_manifolds(
     shape = (wavelength.size, atmosphere.n_depth)
     manifolds = {-1: np.zeros(shape), 0: np.zeros(shape), 1: np.zeros(shape)}
     phases = {-1: np.zeros(shape), 0: np.zeros(shape), 1: np.zeros(shape)}
+    bracket = (
+        _motional_stark_field_bracket(motional_stark_table, field)
+        if motional_stark_table is not None else None
+    )
     for line in BALMER_LINES:
         level = line.upper_level
         if level > maximum_upper_level or level not in database.transitions_by_upper_level:
@@ -581,25 +681,32 @@ def h2db_balmer_manifolds(
                     atmosphere.temperature, rest_frequency, component_frequency
                 )
             )[np.newaxis, :]
-            kernel = template
-            if motional_stark_table is not None:
-                delta_alpha = motional_stark_table.delta_alpha_at(components.labels[index], field)
-                if np.isfinite(delta_alpha):
-                    kernel = _motional_stark_template(
-                        template, rest_frequency, component_frequency,
-                        motional_scale * motional_stark_shift_hz(delta_alpha, field, atmosphere.temperature),
-                        atmosphere.temperature, dispersion)
-                elif (profile := motional_stark_table.profile_at(
-                        components.labels[index], field, atmosphere.temperature)) is not None:
-                    kernel = _motional_stark_template(
-                        template, rest_frequency, component_frequency, None, atmosphere.temperature,
-                        dispersion, (motional_scale * profile[0], profile[1]))
-            q = int(np.sign(delta_m))
-            manifolds[q] += weight * _translated_profile(kernel, wavelength, shift)
-            if dispersion:
-                phases[q] += weight * _translated_profile(
-                    kernel, wavelength, shift, kernel.dispersion
+            selections = ((1.0, np.nan, None),)
+            if motional_stark_table is not None and components.labels is not None:
+                selections = _motional_stark_kernels(
+                    motional_stark_table, components.labels[index], field, atmosphere.temperature, bracket, motional_scale,
                 )
+            q = int(np.sign(delta_m))
+            for fraction, delta_alpha, profile in selections:
+                kernel, translation = template, shift
+                if profile is not None:
+                    kernel = _motional_stark_template(
+                        template, component_frequency, None, atmosphere.temperature,
+                        dispersion, (motional_scale * profile[0], profile[1]),
+                    )
+                    translation = 0.0
+                elif np.isfinite(delta_alpha):
+                    motional_shift = motional_scale * motional_stark_shift_hz(delta_alpha, field, atmosphere.temperature)
+                    kernel = _motional_stark_template(
+                        template, component_frequency, motional_shift, atmosphere.temperature, dispersion,
+                    )
+                    translation = 0.0
+                component_weight = weight * fraction
+                manifolds[q] += component_weight * _translated_profile(kernel, wavelength, translation)
+                if dispersion:
+                    phases[q] += component_weight * _translated_profile(
+                        kernel, wavelength, translation, kernel.dispersion,
+                    )
     result = PolarizedOpacity(manifolds[-1], manifolds[0], manifolds[1])
     if dispersion:
         return result, PolarizedOpacity(phases[-1], phases[0], phases[1])
@@ -679,8 +786,9 @@ def _paschen_brackett_templates(
 
     Each is OpenWD's Tremblay--Bergeron Stark--Doppler line opacity
     (occupation-probability population of the lower shell, survival of the
-    upper level, stimulated emission at the rest frequency), without the
-    series' edge tapers, on a mesh as the Balmer templates use.
+    upper level, stimulated emission at the rest frequency), on a mesh as
+    the Balmer templates use. The outermost quarter of each wing tapers
+    to zero at the mesh endpoint before computing dispersion.
     """
 
     from .opacity import (
@@ -700,12 +808,38 @@ def _paschen_brackett_templates(
             )))
             opacity = _higher_hydrogen_series_mass_absorption_coefficient(
                 atmosphere, mesh, stark_table=table, lines=(line,),
-                wavelength_limits_angstrom=(mesh[0] - 1.0, mesh[-1] + 1.0),
-                edge_taper_width_angstrom=(1.0e-9, 1.0e-9),
+                wavelength_limits_angstrom=(mesh[0], mesh[-1]),
+                edge_taper_width_angstrom=((center - mesh[0]) / 4.0, (mesh[-1] - center) / 4.0),
             )
             templates[line.lower_level, line.upper_level] = BalmerLineTemplate(
                 mesh, opacity, frequency_hilbert_dispersion(mesh, opacity) if dispersion else None)
     return templates
+
+
+def _paschen_brackett_lookup_field(
+    field: float,
+    transitions: dict[tuple[int, int], tuple[H2dbTransition, ...]],
+    finite_nuclear_mass: bool,
+) -> tuple[float, float]:
+    """Check the common table coverage and return the component lookup terms."""
+
+    from .magnetic_atomic import H2DB_REFERENCE_FIELD_MEGAGAUSS, _finite_mass_balmer_terms
+
+    table_field, proton_cyclotron = (
+        _finite_mass_balmer_terms(field) if finite_nuclear_mass else (field, 0.0)
+    )
+    limit = min(track.beta[-1] for group in transitions.values() for track in group)
+    if table_field / H2DB_REFERENCE_FIELD_MEGAGAUSS > limit:
+        maximum_field = limit * H2DB_REFERENCE_FIELD_MEGAGAUSS
+        correction = ""
+        if finite_nuclear_mass:
+            maximum_field /= _finite_mass_balmer_terms(1.0)[0]
+            correction = " with finite-nuclear-mass positions"
+        raise ValueError(
+            f"B={field:g} MG exceeds the H2db Paschen/Brackett field limit "
+            f"of {maximum_field:.3f} MG{correction}"
+        )
+    return table_field, proton_cyclotron
 
 
 def h2db_paschen_brackett_manifolds(
@@ -737,16 +871,15 @@ def h2db_paschen_brackett_manifolds(
     Stark table (Brackett n' > 14) borrow its last line.  The shell
     population follows ``local`` (the field's EOS) as the Balmer lines do.
     Below the table floor the components lie outside 3400--8000 A and are
-    omitted; above beta = 0.25 the subset ends and a field raises.
+    omitted. The lookup field must stay within the common table coverage.
     """
 
-    from .magnetic_atomic import (
-        _RYDBERG_ENERGY_ERG, H2DB_REFERENCE_FIELD_MEGAGAUSS, _finite_mass_balmer_terms,
-    )
+    from .magnetic_atomic import _RYDBERG_ENERGY_ERG, H2DB_REFERENCE_FIELD_MEGAGAUSS
     from .opacity import BRACKETT_LINES, PASCHEN_LINES
 
     wavelength = _validate_grid(wavelength_angstrom)
     field = _validate_field(field_strength_megagauss)
+    table_field, proton_cyclotron = _paschen_brackett_lookup_field(field, transitions, finite_nuclear_mass)
     if templates is None:
         templates = _paschen_brackett_templates(atmosphere, dispersion)
     local = atmosphere if local is None else local
@@ -756,8 +889,6 @@ def h2db_paschen_brackett_manifolds(
     phases = {-1: np.zeros(shape), 0: np.zeros(shape), 1: np.zeros(shape)}
     floor = max(t.beta[0] for group in transitions.values() for t in group)
     if field / H2DB_REFERENCE_FIELD_MEGAGAUSS >= floor:
-        table_field, proton_cyclotron = (
-            _finite_mass_balmer_terms(field) if finite_nuclear_mass else (field, 0.0))
         lines = {(line.lower_level, line.upper_level): line for line in (*PASCHEN_LINES, *BRACKETT_LINES)}
         inverse_kt = _RYDBERG_ENERGY_ERG / (BOLTZMANN * temperature)
         for lower in (3, 4):
@@ -789,7 +920,10 @@ def h2db_paschen_brackett_manifolds(
                     shift = frequency - rest_frequency
                     manifolds[q] += weight * _translated_profile(template, wavelength, shift)
                     if dispersion:
-                        phases[q] += weight * _translated_profile(template, wavelength, shift, template.dispersion)
+                        phases[q] += weight * _translated_profile(
+                            template, wavelength, shift, template.dispersion,
+                            dispersion_center_hz=rest_frequency,
+                        )
     result = PolarizedOpacity(manifolds[-1], manifolds[0], manifolds[1])
     if dispersion:
         return result, PolarizedOpacity(phases[-1], phases[0], phases[1])
@@ -1778,9 +1912,10 @@ def synthesize_magnetic_hydrogen_spectrum(
                 a_i, a_q, a_v = PolarizedOpacity(*free.absorption).stokes(cosine)
                 s_i, s_q, s_v = PolarizedOpacity(*free.scattering).stokes(cosine)
                 # Extinction carries both parts with their dichroism; the thermal
-                # part emits B and the scattered part re-emits J in its own
-                # polarization (unpolarized re-emission would feed the mode the
-                # resonance cannot absorb).
+                # part emits B. Project the scalar mean intensity J into the
+                # outgoing polarization of the scattered radiation. This coherent
+                # source neglects the angular and polarization dependence of the
+                # incoming radiation.
                 eta_i = eta_i + a_i
                 eta_q = eta_q + a_q + s_q
                 eta_v = eta_v + a_v + s_v

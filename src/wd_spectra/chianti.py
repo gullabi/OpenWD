@@ -21,15 +21,6 @@ from numpy.typing import NDArray
 FloatArray = NDArray[np.float64]
 
 
-CHIANTI_CA_II_SCUPS_URL = (
-    "https://sohoftp.nascom.nasa.gov/solarsoft/packages/chianti/dbase/"
-    "ca/ca_2/ca_2.scups"
-)
-CHIANTI_CA_II_SCUPS_SHA256 = (
-    "6982803dbde3f35f27b2589425c6af0c0f921a071dbc0edcf396efedb7a3a110"
-)
-
-
 def _natural_cubic_spline_value(
     x: FloatArray, y: FloatArray, query: float
 ) -> float:

@@ -143,6 +143,12 @@ def test_runtime_uses_the_unpatched_shared_solver():
     assert 'unittest.mock' not in source and 'patch(' not in source
     assert runtime.ProductionDQMaterial.solve_adaptive_structure.__qualname__.startswith(
         'RefractiveDQMaterial')
+    material = runtime.refined_material(runtime.ProductionDQMaterial, 4000,
+                                        structure_stride=runtime.STRUCTURE_STRIDE)
+    assert [cls.__name__ for cls in material.__mro__] == [
+        'RefinedStructureGrid', 'ProductionDQMaterial', 'RefractiveDQMaterial',
+        'ScreenedCarbonLinesMaterial', 'CellAveragedSwanMaterial',
+        'ScreenedHeliumLinesMaterial', 'DQOpacityMaterial', 'DQMaterial', 'object']
 
 
 def test_constitutive_data_are_packaged_and_checksum_pinned():
@@ -171,7 +177,7 @@ def test_saved_worker_output_restores_helium_populations(tmp_path):
                                      n_depth=len(saved['temperature']))
         state = replace(seed, **{key: saved[key].copy() for key in
             ('temperature', 'gas_pressure', 'column_mass', 'rosseland_optical_depth')})
-    material = make_material(config, data, tmp_path)
+    material = make_material(config, data)
     atmosphere = material.chemistry(state)[0]
     _, synthetic, _ = certified_fixture()
     atmosphere = replace(atmosphere, metadata={**atmosphere.metadata,

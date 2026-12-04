@@ -18,10 +18,9 @@ from wd_spectra import (
     hydrogen_continuum_atmosphere,
     hydrogen_free_free_gaunt_factor,
     radiative_equilibrium_hydrogen_atmosphere,
-    synthesize_balmer_spectrum,
-    synthesize_gray_spectrum,
     synthesize_hydrogen_spectrum,
 )
+from wd_spectra.spectrum import _synthesize_hydrogen_spectrum
 from wd_spectra.opacity import (
     BALMER_LINES,
     BRACKETT_LINES,
@@ -55,18 +54,11 @@ from wd_spectra.constants import (
     PLANCK,
 )
 from wd_spectra.convection import (
-    ml2_convective_flux,
-    ml2_convective_flux_for_gradient,
     ml2_convective_flux_for_gradient_from_thermodynamics,
     ml2_convective_flux_gradient_derivative_from_thermodynamics,
-    ml2_temperature_gradient_for_flux,
 )
 from wd_spectra.atmosphere import Atmosphere, _metal_line_opacity_sampling_grid
-from wd_spectra.eos import (
-    hummer_mihalas_hydrogen_helium_thermodynamics,
-    hummer_mihalas_hydrogen_thermodynamics,
-    ideal_hydrogen_lte,
-)
+from wd_spectra.eos import hummer_mihalas_hydrogen_thermodynamics
 
 
 def test_expanded_metal_opacity_grid_bounds_weak_line_sampling():
@@ -326,44 +318,6 @@ def test_ali_griem_control_is_available_for_low_balmer_members():
 
     assert np.all(ali_griem_width > 0.0)
     assert np.max(np.abs(ali_griem_width - barklem_width)) > 0.0
-
-
-def test_allard_2008_halpha_width_reproduces_published_temperature_table():
-    atmosphere = hydrogen_continuum_atmosphere(7_000.0, 8.0, n_depth=30)
-    width = neutral_hydrogen_self_broadening_hwhm(
-        atmosphere, BALMER_LINES[0], prescription="allard-2008"
-    )
-    wavelength_cm = BALMER_LINES[0].wavelength_vacuum_angstrom * 1.0e-8
-    angular_hwhm_per_perturber = (
-        width
-        * LIGHT_SPEED
-        / wavelength_cm**2
-        * 2.0
-        * np.pi
-        / atmosphere.neutral_h_density
-        * 1.0e-8
-    )
-    published_temperature = np.arange(3_000.0, 12_000.1, 1_000.0)
-    published_hwhm = 1.0e-8 * np.asarray(
-        [4.03, 4.14, 4.21, 4.26, 4.30, 4.35, 4.40, 4.43, 4.45, 4.49]
-    )
-    expected = np.interp(
-        np.clip(atmosphere.temperature, 3_000.0, 12_000.0),
-        published_temperature,
-        published_hwhm,
-    )
-    np.testing.assert_allclose(angular_hwhm_per_perturber, expected, rtol=2.0e-15)
-
-    # Allard (2008) supplies Halpha only; the control deliberately retains
-    # the Barklem calculation for Hbeta and Hgamma.
-    np.testing.assert_array_equal(
-        neutral_hydrogen_self_broadening_hwhm(
-            atmosphere, BALMER_LINES[1], prescription="allard-2008"
-        ),
-        neutral_hydrogen_self_broadening_hwhm(
-            atmosphere, BALMER_LINES[1], prescription="barklem"
-        ),
-    )
 
 
 def test_neutral_helium_balmer_broadening_uses_mixed_helium_density():
@@ -752,7 +706,7 @@ def test_balmer_structure_support_omits_only_optically_thin_wings():
     assert np.max(omitted_optical_depth) < 1.1 * threshold
 
 
-# Wavelength sampling (vacuum A, as returned by read_svo_koester_ascii) of the
+# Wavelength sampling (vacuum A, SVO air coordinate inverted) of the
 # SVO Koester DA model Teff = 8000 K, log g = 8.00 within 400 A of H-alpha: 243
 # irregular points, steps 0.002-72 A.  Only the grid is kept, never Koester fluxes.
 _KOESTER_8000_HALPHA_SAMPLING = np.array([
@@ -825,29 +779,6 @@ def test_balmer_bound_bound_opacity_uses_upper_level_survival():
     assert np.any(nonideal > 0.0)
 
 
-def test_balmer_opacity_can_leave_barklem_impact_kernel_uncapped():
-    atmosphere = gray_hydrogen_atmosphere(8_000.0, 8.0, n_depth=12)
-    line = BALMER_LINES[0]
-    wavelength = np.linspace(
-        line.wavelength_vacuum_angstrom - 60.0,
-        line.wavelength_vacuum_angstrom + 60.0,
-        121,
-    )
-    tabulated_range = balmer_mass_absorption_coefficient(
-        atmosphere, wavelength, lines=(line,)
-    )
-    uncapped = balmer_mass_absorption_coefficient(
-        atmosphere,
-        wavelength,
-        lines=(line,),
-        self_broadening_impact_validity_fraction=None,
-    )
-
-    assert np.all(np.isfinite(uncapped))
-    assert np.all(uncapped >= 0.0)
-    assert np.max(np.abs(uncapped - tabulated_range)) > 0.0
-
-
 def test_balmer_impact_tail_can_close_back_into_unshifted_stark_core():
     atmosphere = gray_hydrogen_atmosphere(8_000.0, 8.0, n_depth=12)
     line = BALMER_LINES[0]
@@ -886,11 +817,21 @@ def test_balmer_opacity_and_spectrum_contain_four_lines():
     assert opacity.shape == (wavelength.size, atmosphere.n_depth)
     assert np.all(opacity >= 0.0)
 
-    gray = synthesize_gray_spectrum(atmosphere, wavelength)
-    balmer = synthesize_balmer_spectrum(atmosphere, wavelength)
+    from wd_spectra.radiative_transfer import emergent_flux
+    from wd_spectra.spectrum import planck_lambda_angstrom
+
+    # Gray reference: pure absorption on the Rosseland optical depth.
+    gray = emergent_flux(
+        np.ascontiguousarray(atmosphere.rosseland_optical_depth),
+        np.ascontiguousarray(planck_lambda_angstrom(
+            wavelength[:, np.newaxis], atmosphere.temperature[np.newaxis, :]
+        )),
+        n_angle=4,
+    )
+    balmer = _synthesize_hydrogen_spectrum(atmosphere, wavelength)
     for center in (4102.899, 4341.692, 4862.691, 6564.632):
         index = int(np.argmin(np.abs(wavelength - center)))
-        assert balmer.surface_flux_lambda[index] < 0.8 * gray.surface_flux_lambda[index]
+        assert balmer.surface_flux_lambda[index] < 0.8 * gray[index]
 
 
 def test_lyman_opacity_and_spectrum_contain_first_three_lines():
@@ -899,7 +840,7 @@ def test_lyman_opacity_and_spectrum_contain_first_three_lines():
     opacity = lyman_mass_absorption_coefficient(atmosphere, wavelength)
     assert opacity.shape == (wavelength.size, atmosphere.n_depth)
     assert np.all(opacity >= 0.0)
-    balmer_only = synthesize_balmer_spectrum(
+    balmer_only = _synthesize_hydrogen_spectrum(
         atmosphere, wavelength, continuum_opacity=0.1
     )
     hydrogen = synthesize_hydrogen_spectrum(
@@ -939,10 +880,10 @@ def test_infrared_opacity_and_spectrum_contain_paschen_and_brackett_lines():
     assert np.any(paschen > 0.0)
     assert np.any(brackett > 0.0)
 
-    without_infrared = synthesize_balmer_spectrum(
+    without_infrared = _synthesize_hydrogen_spectrum(
         atmosphere, wavelength, continuum_opacity=0.1
     )
-    with_infrared = synthesize_balmer_spectrum(
+    with_infrared = _synthesize_hydrogen_spectrum(
         atmosphere,
         wavelength,
         continuum_opacity=0.1,
@@ -1152,7 +1093,7 @@ def test_molecular_lyman_alpha_wing_uses_ks06_normalization_and_red_tail():
 
 def test_neutral_lyman_alpha_wing_complements_finite_allard_table(tmp_path):
     from wd_spectra.quasimolecular import (
-        AllardNeutralLymanAlphaTable,
+        AllardHydrogenLineTable,
         read_allard_hydrogen_line_profile,
     )
 
@@ -1164,7 +1105,7 @@ def test_neutral_lyman_alpha_wing_complements_finite_allard_table(tmp_path):
         "1800.0 1 2 3 4 5\n",
         encoding="utf-8",
     )
-    table = AllardNeutralLymanAlphaTable(
+    table = AllardHydrogenLineTable(
         (
             read_allard_hydrogen_line_profile(
                 table_path, lower_level=1, upper_level=2
@@ -1547,7 +1488,7 @@ def test_hydrogen_relaxation_callback_receives_updated_atmospheres():
         assert set(status) >= {
             "flux_ratio",
             "maximum_log_temperature_correction",
-            "maximum_correction_depth_index",
+            "maximum_flux_residual_depth_index",
             "converged",
         }
     np.testing.assert_allclose(
@@ -1655,54 +1596,6 @@ def test_radiative_equilibrium_interpolates_checkpoint_on_extended_grid():
     assert np.all(np.diff(atmosphere.rosseland_optical_depth) > 0.0)
 
 
-def test_ml2_flux_is_zero_for_stable_gradient_and_positive_when_unstable():
-    stable = gray_hydrogen_atmosphere(14_000.0, 8.0, n_depth=24)
-    stable_flux = ml2_convective_flux(stable, np.full(stable.n_depth, 0.1))
-    assert np.all(stable_flux == 0.0)
-
-    temperature = stable.temperature.copy()
-    temperature[8:] *= np.geomspace(1.0, 3.0, temperature.size - 8)
-    eos = ideal_hydrogen_lte(temperature, stable.gas_pressure)
-    unstable = Atmosphere(
-        effective_temperature=stable.effective_temperature,
-        logg=stable.logg,
-        rosseland_optical_depth=stable.rosseland_optical_depth,
-        column_mass=stable.column_mass,
-        temperature=temperature,
-        gas_pressure=stable.gas_pressure,
-        mass_density=eos.mass_density,
-        neutral_h_density=eos.neutral_h_density,
-        proton_density=eos.proton_density,
-        electron_density=eos.electron_density,
-        metadata={},
-    )
-    unstable_flux = ml2_convective_flux(
-        unstable, np.full(unstable.n_depth, 0.1)
-    )
-    assert np.any(unstable_flux > 0.0)
-    actual_gradient = np.gradient(
-        np.log(unstable.temperature),
-        np.log(unstable.gas_pressure),
-        edge_order=2,
-    )
-    trial_flux = ml2_convective_flux_for_gradient(
-        unstable,
-        np.full(unstable.n_depth, 0.1),
-        np.stack((actual_gradient, actual_gradient)),
-    )
-    assert trial_flux.shape == (2, unstable.n_depth)
-    np.testing.assert_allclose(trial_flux[0], unstable_flux)
-    np.testing.assert_allclose(trial_flux[1], unstable_flux)
-    requested_flux = np.full(unstable.n_depth, 1.0e9)
-    lower_gradient = ml2_temperature_gradient_for_flux(
-        unstable, np.full(unstable.n_depth, 0.1), requested_flux
-    )
-    higher_gradient = ml2_temperature_gradient_for_flux(
-        unstable, np.full(unstable.n_depth, 0.1), 2.0 * requested_flux
-    )
-    assert np.all(higher_gradient > lower_gradient)
-
-
 def test_ml2_analytic_gradient_response_matches_centered_difference():
     atmosphere = gray_hydrogen_atmosphere(9_000.0, 8.0, n_depth=12)
     thermodynamics = hummer_mihalas_hydrogen_thermodynamics(
@@ -1744,30 +1637,6 @@ def test_ml2_analytic_gradient_response_matches_centered_difference():
     np.testing.assert_allclose(
         analytic, (upper - lower) / (2.0 * step), rtol=2.0e-8
     )
-
-
-def test_ml2_uses_shared_hydrogen_helium_thermodynamics_for_mixture():
-    atmosphere = gray_hydrogen_helium_atmosphere(
-        10_000.0, 8.0, -2.0, n_depth=12
-    )
-    expected = hummer_mihalas_hydrogen_helium_thermodynamics(
-        atmosphere.temperature,
-        atmosphere.gas_pressure,
-        -2.0,
-        hydrogen_neutral_radius_scale=(
-            atmosphere.hydrogen_lte_state.neutral_radius_scale
-        ),
-        helium_neutral_radius_scale=(
-            atmosphere.helium_lte_state.neutral_radius_scale
-        ),
-        correlated_microfields=True,
-    ).adiabatic_temperature_gradient
-    inferred = ml2_temperature_gradient_for_flux(
-        atmosphere,
-        np.full(atmosphere.n_depth, 0.1),
-        np.zeros(atmosphere.n_depth),
-    )
-    np.testing.assert_allclose(inferred, expected, rtol=2.0e-9)
 
 
 def _numerical_stark_area(line, temperature, electron_density):

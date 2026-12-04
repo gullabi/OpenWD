@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Literal, Mapping
 
 import numpy as np
-from ._compat import trapezoid
 from numpy.typing import ArrayLike, NDArray
 
 from .atmosphere import Atmosphere
@@ -213,9 +212,8 @@ HELIUM_I_14_OSCILLATOR_STRENGTH: dict[tuple[int, int], float] = {
 class HydrogenicHeliumNLTEState:
     """Depth-dependent He II shell and He III populations.
 
-    He I remains in the atmosphere's LTE EOS in this first restricted atom.
-    The particle-conservation equation therefore applies to the active
-    ``He II + He III`` reservoir only.
+    The He II/III view of a :class:`CoupledHeliumNLTEState` used by the
+    opacity assembly (see :func:`_coupled_state_views`).
     """
 
     principal_quantum_number: FloatArray
@@ -233,7 +231,11 @@ class HydrogenicHeliumNLTEState:
 
 @dataclass(frozen=True)
 class NeutralHeliumNLTEState:
-    """Populations of the TLUSTY 14-term He I atom and He II continuum."""
+    """He I term populations and the He II continuum.
+
+    The He I view of a :class:`CoupledHeliumNLTEState` used by the opacity
+    assembly (see :func:`_coupled_state_views`).
+    """
 
     term_label: tuple[str, ...]
     population_density: FloatArray
@@ -595,8 +597,8 @@ def solve_coupled_helium_statistical_equilibrium(
 
     if not 2 <= maximum_helium_ii_level <= 32:
         raise ValueError("maximum_helium_ii_level must lie in [2, 32]")
-    # "last" replaces the He III equation by particle conservation (the
-    # historical choice, natural where He III dominates).  "dominant" replaces
+    # "last" replaces the He III equation by particle conservation (natural
+    # where He III dominates).  "dominant" replaces
     # the equation of the most populous state instead, so a trace He III or
     # high He II level keeps its own balance equation; in cool sdB surface
     # layers (He III/He ~ 1e-18) the "last" system is singular to roundoff.
@@ -1197,8 +1199,8 @@ def _neutral_helium_line_components(
 def coupled_helium_ii_lines(maximum_level):
     """Include every explicitly transferred rate transition in the opacity.
 
-    The compact optical line list omits some UV high-shell links. A common
-    field must contain their extinction too, as the legacy per-line solves did.
+    The compact optical line list omits some UV high-shell links. The common
+    radiation field must contain their extinction too.
     """
     lines = [line for line in HELIUM_II_LINES
              if line.upper_principal_quantum_number <= maximum_level]
@@ -1243,13 +1245,14 @@ def combined_helium_nlte_transfer_coefficients(
     include_helium_i_lines: bool = True,
     include_helium_i_resonance_lines: bool = True,
     include_helium_ii_lines: bool = True,
+    include_helium_i_impact_lines: bool = False,
 ) -> NLTETransferCoefficients:
-    """Combine converged restricted He I/II and He II/III populations.
+    """Assemble He I and He II/III opacity from the two views of one state.
 
-    This is an operator-split bridge to the forthcoming single coupled rate
-    matrix.  Each ion's bound-free and bound-bound opacity uses its own
-    departure coefficients; the small inconsistency between the independently
-    solved shared He II reservoirs is reported in metadata.
+    Each ion's bound-free and bound-bound opacity uses its own departure
+    coefficients; the relative mismatch of the He II ground population shared
+    by the two views is reported in metadata.
+    :func:`coupled_helium_nlte_transfer_coefficients` is the public entry.
     """
 
     wavelength = np.ascontiguousarray(wavelength_angstrom, dtype=np.float64)
@@ -1383,6 +1386,45 @@ def combined_helium_nlte_transfer_coefficients(
         _add_line_opacity(
             absorption, emissivity, planck, lte_opacity, opacity_factor, source_factor
         )
+    # He I lines redward of the tabulated set (wd_spectra.helium_impact).  The
+    # rate equations keep these transitions in radiative detailed balance,
+    # so they enter the formal synthesis with the converged departures only.
+    if include_helium_i_impact_lines:
+        from .helium_impact import (
+            HELIUM_I_IMPACT_LINES,
+            helium_i_impact_line_mass_absorption_coefficient,
+            helium_i_impact_line_term_indices,
+        )
+
+        for component in HELIUM_I_IMPACT_LINES:
+            lower_index, upper_index = helium_i_impact_line_term_indices(
+                component, atom
+            )
+            line = HydrogenLine(
+                component.name,
+                1,
+                2,
+                component.wavelength_vacuum_angstrom,
+                component.absorption_oscillator_strength,
+            )
+            opacity_factor, source_factor = _departure_line_factors(
+                atmosphere,
+                line,
+                neutral_state.departure_coefficient,
+                lower_state_index=lower_index,
+                upper_state_index=upper_index,
+                suppress_population_inversion=True,
+            )
+            suppressed_inversions += int(np.count_nonzero(opacity_factor == 0.0))
+            lte_opacity = _cached_transfer(
+                _cache, ('he-i-impact-line', component.name),
+                lambda: helium_i_impact_line_mass_absorption_coefficient(
+                    atmosphere, wavelength, lines=(component,)
+                ),
+            )
+            _add_line_opacity(
+                absorption, emissivity, planck, lte_opacity, opacity_factor, source_factor
+            )
     shared_he_ii_mismatch = np.max(
         np.abs(
             neutral_state.singly_ionized_he_density
@@ -1399,9 +1441,9 @@ def combined_helium_nlte_transfer_coefficients(
         thermal_emissivity=np.ascontiguousarray(emissivity),
         scattering=he_i_problem.scattering,
         metadata={
-            "model_atom": "operator-split TLUSTY-14 He I + hydrogenic He II/III",
+            "model_atom": "He I terms + hydrogenic He II/III",
             "ion_stage_scope": "He I, He II, and He III NLTE transfer",
-            "rate_coupling": "independent restricted atoms; coupled matrix pending",
+            "rate_coupling": "per-ion departure coefficients",
             "shared_he_ii_maximum_relative_mismatch": float(
                 shared_he_ii_mismatch
             ),
@@ -1411,6 +1453,7 @@ def combined_helium_nlte_transfer_coefficients(
                 include_helium_i_resonance_lines
             ),
             "helium_ii_lines": bool(include_helium_ii_lines),
+            "helium_i_impact_lines": bool(include_helium_i_impact_lines),
         },
     )
 
@@ -1486,6 +1529,7 @@ def coupled_helium_nlte_transfer_coefficients(
     include_helium_i_lines: bool = True,
     include_helium_i_resonance_lines: bool = True,
     include_helium_ii_lines: bool = True,
+    include_helium_i_impact_lines: bool = False,
 ) -> NLTETransferCoefficients:
     """Assemble transfer coefficients from the single coupled helium atom."""
 
@@ -1504,6 +1548,7 @@ def coupled_helium_nlte_transfer_coefficients(
         include_helium_i_lines=include_helium_i_lines,
         include_helium_i_resonance_lines=include_helium_i_resonance_lines,
         include_helium_ii_lines=include_helium_ii_lines,
+        include_helium_i_impact_lines=include_helium_i_impact_lines,
     )
     metadata = dict(coefficients.metadata)
     metadata.update(

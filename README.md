@@ -20,6 +20,7 @@ transfer from a cold start; it does not interpolate in a precomputed grid.
 | DO/DAO | Hot helium or hydrogen–helium | NLTE H and He | [DO/DAO](docs/models/DO-DAO.md) |
 | PG 1159 | Hot helium–carbon–oxygen | NLTE He, C and O | [PG 1159](docs/models/PG1159.md) |
 | D6 | Carbon–oxygen with heavier elements, no H or He | LTE | [D6](docs/models/D6.md) |
+| Warm/hot DQ | Carbon with hydrogen and helium, optional magnetic field | LTE | [Warm DQ](docs/models/WarmDQ.md) |
 | DAH | Magnetic hydrogen | LTE | [DAH](docs/models/DAH.md) |
 | sdB | Hot subdwarf hydrogen–helium | LTE structure, NLTE H and He | [sdB](docs/models/sdB.md) |
 
@@ -35,10 +36,6 @@ git clone https://github.com/kareemelbadry/OpenWD.git
 cd OpenWD
 python -m pip install -e .
 ```
-
-This fork's `main` (`gullabi/OpenWD`) also carries opt-in DAH options that
-are not (yet) upstream; see [AGENTS.md](AGENTS.md#this-fork-gullabiopenwd)
-and the [DAH guide](docs/models/DAH.md#other-physics-options).
 
 All classes use bundled data, with one exception: metal-free DAB/DBA models
 need the HITRAN `H2-He_2011.cia` file. The
@@ -65,6 +62,28 @@ The run takes several minutes. It saves the spectrum, the atmosphere and the
 convergence diagnostics in the output directory. To change the class or the
 composition, see [getting started](docs/getting-started.md). For an
 interactive version, open the [example notebook](examples/generate_spectrum.ipynb).
+
+## Model grids
+
+Precomputed grids of spectra and atmosphere structures are on
+[Box](https://caltech.box.com/s/d4ehr3bjhuq5xgfid8l2rzezyn7mpfbo). You do not
+need a Box account.
+
+| Folder | Grid | Teff (K) | log g |
+| --- | --- | --- | --- |
+| `DA_DAO` | Hydrogen (LTE) and hot hydrogen with trace helium (NLTE) | 3000–60,000 | 6.0–9.5 |
+| `DB` | Helium (LTE) | 5000–40,000 | 6.0–9.5 |
+| `DO` | Hot helium (NLTE) | 40,000–60,000 | 6.0–9.5 |
+| `DAB` | Hydrogen–helium mixtures (LTE) | 12,000–40,000 | 6.0–9.5 |
+| `DAZ` | Hydrogen with metals (LTE) | 8000–30,000 | 7.0–9.0 |
+| `DZ` | Helium with metals (LTE) | 8000–30,000 | 7.0–9.0 |
+| `sdB` | Hot subdwarf hydrogen–helium, with and without metals | 20,000–44,000 | 4.8–6.8 |
+
+Each folder has a `README.md` that describes the grid, an `index.csv` with one
+row per model and its convergence flag, and the models as `.tar.gz` archives.
+Read the folder's `README.md` before you use a grid: some grids have a few
+models flagged as not converged, or missing grid points. To compute models
+outside these ranges, [run OpenWD](#run-a-model).
 
 ## Documentation
 

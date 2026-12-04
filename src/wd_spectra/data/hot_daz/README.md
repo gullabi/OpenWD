@@ -1,6 +1,6 @@
 # Hot DA/DAO trace-metal data
 
-Inputs of the experimental NLTE trace-metal module (`wd_spectra.hot_trace_metals`)
+Inputs of the NLTE trace-metal module (`wd_spectra.hot_trace_metals`)
 and of the G191-B2B benchmark drivers in `research/`. Large text tables are
 xz-compressed; `research/hot_daz_data.py` decompresses them on demand. Every
 checksum below refers to the uncompressed file.

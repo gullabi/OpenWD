@@ -1,4 +1,4 @@
-"""Hydrogen-host polluted atmospheres, using the current shared DA solver.
+"""Hydrogen-host polluted atmospheres, using the shared DA solver.
 
 The metal mixture participates in charge closure and structural opacity; this
 is not a pure-DA atmosphere with metal lines painted onto its final spectrum.
@@ -14,7 +14,6 @@ from ..atmosphere import radiative_equilibrium_hydrogen_atmosphere
 from ..metals import (
     NIST_ASD_STRONG_ION_FILES,
     atomic_database_with_kurucz_electron_stark,
-    augment_silicon_ii_kurucz_transitions,
     read_barklem_neutral_hydrogen_broadening,
     read_nist_asd_strong_atomic_database,
     read_stout_atomic_database,
@@ -36,6 +35,7 @@ from .common import (
     warn_if_atmosphere_not_converged,
 )
 from .stellar import (
+    _BALMER_SELF_BROADENING_TRUNCATION_CLOSURE,
     _H3PLUS_PARTITION_MODEL,
     _METAL_MINIMUM_OSCILLATOR_STRENGTH,
     _STRUCTURE_OPACITY_SAMPLING_RESOLUTION,
@@ -49,8 +49,9 @@ from .stellar import (
 class DAZConfig:
     """Polluted hydrogen atmosphere; abundances are log10 N(Z)/N(H).
 
-    The default composition is G29-38. Stout line strengths preserve the
-    paper's metal-line policy; NIST replacements are an explicit alternative.
+    The default composition is G29-38. Stout lines are used with the bundled
+    Kurucz supplements; exactly matched Stout transitions take evaluated NIST
+    ASD values, as in DZ.
     """
 
     effective_temperature: float = 11_820.0
@@ -77,26 +78,20 @@ class DAZConfig:
     h2_lyman_werner_lines: bool = False
     mixing_length_alpha: float | None = 0.7
     balmer_self_broadening_prescription: str | None = None
-    balmer_self_broadening_truncation_closure: str = "stark-core"
     maximum_metal_charge: int = 3
     # Flux conservation, as for DZ: the structure absorbs the opacity-sampled
     # synthesis line list on photosphere-concentrated depths, and the formal
-    # solution subdivides each depth interval.  0/1 restore uniform depths
-    # and the bare-grid formal solution.
+    # solution subdivides each depth interval.  0/1 give uniform depths and
+    # a formal solution on the structure grid.
     structure_maximum_metal_lines: int | None = None
     photospheric_depth_concentration: float = 1.0
     formal_maximum_metal_lines: int | None = None
     synthesis_transfer_depth_refinement: int = 4
+    # "chianti-reduced": Ca II H&K complete redistribution; line emission
+    # follows the local Planck shape across the profile
+    # (S_line B_nu(nu)/B_nu(nu0)), so the wings obey Kirchhoff's law.
     ca_ii_resonance_source: Literal["chianti-reduced", "lte"] = "chianti-reduced"
     metal_neutral_h_broadening: Literal["barklem", "unsold"] = "barklem"
-    # "nist-asd" (default) replaces exactly matched Stout transitions with
-    # evaluated NIST values; "stout" keeps the Stout values.
-    strong_line_atomic_data: Literal["stout", "nist-asd"] = "nist-asd"
-    # Ca II H&K complete redistribution: line emission follows the local
-    # Planck shape across the profile (S_line B_nu(nu)/B_nu(nu0)), so the
-    # wings obey Kirchhoff's law (default since 2026-11-18).  False uses the
-    # line-centre source value at every frequency (the earlier behaviour).
-    ca_ii_crd_frequency_dependent_source: bool = True
 
 
 def compute_daz(
@@ -130,7 +125,6 @@ def compute_daz(
     for name, choices in (
         ("metal_neutral_h_broadening", ("barklem", "unsold")),
         ("ca_ii_resonance_source", ("chianti-reduced", "lte")),
-        ("strong_line_atomic_data", ("stout", "nist-asd")),
         ("lyman_profile_source", ("allard", "stark")),
     ):
         if getattr(config, name) not in choices:
@@ -150,21 +144,19 @@ def compute_daz(
     atomic = read_stout_atomic_database(
         data.stout, elements=elements, maximum_charge=config.maximum_metal_charge
     )
-    atomic = augment_silicon_ii_kurucz_transitions(atomic)
-    if config.strong_line_atomic_data == "nist-asd":
-        paths = [
-            data.nist_asd_strong / filename
-            for filename, (_, _, element, charge) in NIST_ASD_STRONG_ION_FILES.items()
-            if element in elements and charge <= config.maximum_metal_charge
-        ]
-        if paths:
-            data.require(*paths)
-            # Replace every graded NIST transition the synthesis can include,
-            # as for DZ, not only f >= 0.01.
-            atomic = read_nist_asd_strong_atomic_database(
-                paths, atomic,
-                minimum_oscillator_strength=_METAL_MINIMUM_OSCILLATOR_STRENGTH,
-            )
+    paths = [
+        data.nist_asd_strong / filename
+        for filename, (_, _, element, charge) in NIST_ASD_STRONG_ION_FILES.items()
+        if element in elements and charge <= config.maximum_metal_charge
+    ]
+    if paths:
+        data.require(*paths)
+        # Replace every graded NIST transition the synthesis can include,
+        # as for DZ, not only f >= 0.01.
+        atomic = read_nist_asd_strong_atomic_database(
+            paths, atomic,
+            minimum_oscillator_strength=_METAL_MINIMUM_OSCILLATOR_STRENGTH,
+        )
     if config.metal_neutral_h_broadening == "barklem":
         data.require(data.barklem_neutral_h_broadening)
         atomic = read_barklem_neutral_hydrogen_broadening(
@@ -222,7 +214,7 @@ def compute_daz(
         unified_allard_table=allard,
         h2_h2_cia_table=cia,
         balmer_self_broadening_prescription=broadening,
-        balmer_self_broadening_truncation_closure=config.balmer_self_broadening_truncation_closure,
+        balmer_self_broadening_truncation_closure=_BALMER_SELF_BROADENING_TRUNCATION_CLOSURE,
         metal_database=atomic,
         metal_abundances=config.abundances,
         metal_photoionization_database=photo,
@@ -268,7 +260,6 @@ def compute_daz(
         ca_ii_resonance_collision_strengths=(
             str(data.ca_ii_chianti_collisions) if reduced_ca else None
         ),
-        ca_ii_crd_frequency_dependent_source=config.ca_ii_crd_frequency_dependent_source,
         n_angle=resolution.n_angle,
         **shared,
     )
@@ -281,10 +272,9 @@ def compute_daz(
             preset="DAZ-hydrogen-metals-v1",
             abundance_reference="hydrogen",
             atomic_lines=getattr(atomic, "source", "Stout"),
-            strong_line_atomic_data=config.strong_line_atomic_data,
+            strong_line_atomic_data="nist-asd",
             kurucz_electron_stark=True,
             h2_lyman_werner_lines=config.h2_lyman_werner_lines,
-            si_ii_kurucz_transitions=True,
             metal_neutral_hydrogen_broadening=config.metal_neutral_h_broadening,
             maximum_metal_charge=config.maximum_metal_charge,
             metal_electron_feedback=True,
@@ -306,8 +296,6 @@ def compute_daz(
             ca_ii_resonance_source_applied_in_structure=False,
             ca_ii_crd_source=(
                 "line-centre S scaled by B_nu(nu)/B_nu(nu0) (Kirchhoff wings)"
-                if config.ca_ii_crd_frequency_dependent_source
-                else "one source value per depth"
             ),
             atmosphere_mode=(
                 "relaxed" if relax_atmosphere else "checkpoint formal synthesis"

@@ -9,9 +9,17 @@ This is a numerical error budget, not a temperature/abundance cutoff.
 from types import MappingProxyType
 import numpy as np
 
-from .dq_hornkohl_consistent import anchored_grid
 from wd_spectra import metals
 from wd_spectra.constants import BOLTZMANN, PLANCK, LIGHT_SPEED, PI, ELEMENTARY_CHARGE_ESU, ELECTRON_MASS
+
+
+def anchored_grid(wave, anchors):
+    """Pad the query grid with the declared line-domain bounds; return its indices."""
+    w=np.asarray(wave,dtype=float)
+    if w.ndim!=1 or len(w)<1 or np.any(~np.isfinite(w)) or np.any(w<=0) or np.any(np.diff(w)<=0):
+        raise ValueError('Invalid wavelength grid')
+    padded=np.unique(np.r_[anchors,w])
+    return padded,np.searchsorted(padded,w)
 
 
 class BoundedCarbonLines:

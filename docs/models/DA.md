@@ -57,7 +57,7 @@ saving files.
 
 Other fields control numerics (`photospheric_depth_concentration`,
 `synthesis_transfer_depth_refinement`, `lower_boundary_extensions`,
-`convective_seed`). Keep their defaults.
+`convective_seed`, `thermal_branch_restarts`). Keep their defaults.
 
 ## Physics
 
@@ -101,8 +101,8 @@ Other fields control numerics (`photospheric_depth_concentration`,
   temperature (3000–6000 K curves of
   [Sahu et al. 2025](https://doi.org/10.1093/mnras/staf1907), interpolated
   in 1/T). Past its 600 nm end the H–H₂ wing continues along its terminal
-  log-slope. Rohrmann et al.'s H–H₂ curve, used before 2026-11, is 0.3–0.8
-  dex weaker at 450–600 nm and made cool DAs too bright in g.
+  log-slope. Rohrmann et al.'s H–H₂ curve is 0.3–0.8 dex weaker at
+  450–600 nm and makes cool DAs too bright in g.
   From 9000 to 13,000 K: the fixed TLUSTY/SYNSPEC Allard table
   ([Hubeny & Lanz 2017](https://doi.org/10.48550/arXiv.1706.01859)).
   Above 13,000 K: temperature-dependent Allard tables for Lyα–Lyγ
@@ -244,6 +244,14 @@ changes the structure slightly. It raises an error with
   truth below 6000 K; published grids differ by up to 0.04 mag in g − z at
   4000 K.
 - The H₂–H₂ CIA lacks the high-density corrections of Hare & Welsh (1958).
+- From about 3250 K (log g 6) to 5000 K (log g 9.5) the outer layers have
+  two stable LTE energy balances: H⁻ heating near 0.85 Teff and H₂
+  collision-induced cooling near 0.6 Teff. The models therefore have a warm
+  layer over a cool one, with the change inside one layer at τ_R ≈ 1e-9 to
+  1e-4. Where several layers allow both balances, the depth of the change
+  depends on the solution path. Heat conduction is not modeled; above
+  τ_R ≈ 1e-6 it is faster than radiative cooling and could remove the warm
+  top layer, which sets the flux below about 2000 Å.
 - A high Teff does not switch to NLTE. Above about 40,000 K use
   [DAOConfig](DO-DAO.md).
 

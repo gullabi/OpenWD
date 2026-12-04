@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """NLTE trace metals (default: carbon, C II-IV) on a finished hybrid sdB H/He host.
 
-    python research/sdb_trace_metals.py results/sdb/hd4539-lte-hhe-40 \
-        results/sdb/hd4539-hybrid-dominant --abundance C=-4.0 \
-        --output results/sdb/hd4539-carbon
+    python research/sdb_trace_metals.py results/sdb/hd4539-lte results/sdb/hd4539-hybrid \
+        --abundance C=-4.0 --output results/sdb/hd4539-carbon
 
-The host is the LTE H/He structure plus its converged NLTE H/He populations
-(sdb_lte_hhe.py + sdb_hybrid_nlte.py). It stays fixed: carbon is a trace
+The host is the LTE structure plus its converged NLTE H/He populations
+(sdb_lte_hhe.py + sdb_hybrid_nlte.py).  By default the LTE structure must
+carry the metals (sdb_lte_hhe.py --abundance, same values: metal-blanketed);
+--metal-free-structure accepts a metal-free host.  It stays fixed: carbon is a trace
 species solved by the hot-DAZ fixed-host NLTE machinery
 (``solve_hot_trace_metals``), with these components:
 - the Stout (CHIANTI-format) C II-IV levels and lines, using compact atoms
   that reach the upper levels of the main optical lines;
-- Verner ground-state and Kramers excited-level photoionization, with
-  TLUSTY/OP tables for C III and C IV;
+- Opacity Project photoionization from the TLUSTY model atoms for C II-IV,
+  N II-IV, O II-IV, Si II-IV and S II-IV (every explicit level whose term
+  matches); Verner ground-state and hydrogenic Kramers excited-level cross
+  sections for the remaining levels;
 - CHIANTI collision strengths for C II, C III and C IV;
 - MALI line preconditioning.
 Writes spectrum.npz (host+carbon and host-only), populations, run-summary.json.
@@ -49,6 +52,11 @@ from hot_trace_oxygen_collisions import oxygen_collisions
 # optical lines (Stout energy ranks): N II 3s/3p/3d <= 40, N III <= 19,
 # O II 3s/3p/3d <= 39 (4649, 4072/76, 4414/17, 3919), O III <= 34,
 # Si III 4s/4p <= 20 and 4p'/4d (4813-29) <= 62, Si IV <= 7, S III 4s/4p <= 36.
+# Si II needs more than its optical upper levels (3d-4f 4128-31, rank 19): the
+# Si II/Si III balance runs through photoionization of the excited levels, and
+# at 25 kK, log g 5.2 the Si II 4128-31/Si III 4552-75 ratio falls by 11% from
+# 30 to 60 levels and by a further 3% at 80 (100 levels add unlinked terms near
+# the limit and disconnect the rate system).
 # Iron is not in this table: its optical Fe III lines (4p, rank ~406) need a
 # 400-level Fe III atom with 7e4 lines (60 s per iteration), while compact
 # Fe III/IV atoms hold only forbidden 3d^n lines.  Iron (and other
@@ -58,10 +66,26 @@ ELEMENT_LEVELS = {
     'C': {1: 200, 2: 80, 3: 20, 4: 1},
     'N': {1: 60, 2: 40, 3: 10, 4: 1},
     'O': {1: 60, 2: 40, 3: 10, 4: 1},
-    'Si': {1: 30, 2: 62, 3: 15, 4: 1},
+    'Si': {1: 60, 2: 62, 3: 15, 4: 1},
     'S': {1: 30, 2: 45, 3: 10, 4: 1},
 }
 CARBON_LEVELS = ELEMENT_LEVELS['C']
+# Opacity Project photoionization tables (TLUSTY model atoms; the BSTAR2006
+# set, except the TLUSTY 200 C III and O IV atoms already used by the hot
+# DA/DAO and PG 1159 models) by element and charge.  A level whose term has no
+# match keeps the Verner (ground) or hydrogenic Kramers (excited) fallback.
+# The Kramers form underestimates the cross sections of the low excited levels
+# that carry the ionization of the lower stages, by factors of 3-15 near
+# threshold for Si II 3d, 4s, 4p and 3s3p2 (autoionizing resonances; on
+# average 2-9 for N II, O II, S II and S III), so every photoionized stage
+# uses the Opacity Project data.
+TLUSTY_PHOTOIONIZATION = {
+    'C': {1: 'c2.dat', 2: 'c3.dat', 3: 'c4_35+2lev.dat'},
+    'N': {1: 'n2_32+10lev.dat', 2: 'n3.dat', 3: 'n4_34+14lev.dat'},
+    'O': {1: 'o2_36+12lev.dat', 2: 'o3_28+13lev.dat', 3: 'o4.dat'},
+    'Si': {1: 'si2_36+4lev.dat', 2: 'si3.dat', 3: 'si4.dat'},
+    'S': {1: 's2_23+10lev.dat', 2: 's3_29+12lev.dat', 3: 's4_33+5lev.dat'},
+}
 # NIST ASD ionization energies (eV) for stages Stout leaves blank.
 NIST_IONIZATION_EV = {('Ti', 3): 43.26717, ('Ti', 4): 99.299, ('Ni', 3): 54.92, ('Ni', 4): 76.06,
                       ('Zn', 3): 59.573, ('Zn', 4): 82.6}
@@ -112,11 +136,6 @@ def main():
                         help='ELEMENT=log10 N/N(H) for Z > 30 (sdb_heavy_lines.py: LTE, Kurucz/literature lines)')
     parser.add_argument('--damping', type=float, default=0.5, help='solver mixing (solve_hot_trace_metals default 0.5)')
     parser.add_argument('--acceleration-depth', type=int, default=6, help='Anderson history (0: none)')
-    parser.add_argument('--acceleration-scope', choices=['all', 'tested'], default='tested',
-                        help="levels that can veto an Anderson step: only those the convergence test counts "
-                             "('tested', solver default) or every level ('all', previous behaviour)")
-    parser.add_argument('--acceleration-step-limit', choices=['reject', 'scale'], default='scale',
-                        help='Anderson updates longer than a factor e: shorten along the same direction (default) or discard')
     parser.add_argument('--mali-overlap-mode', choices=['subordinate', 'exclude'], default='subordinate',
                         help='overlapping lines: no MALI for the subordinate line of each pair (default) or for both')
     parser.add_argument('--profile-block-tolerance', type=float, default=1e-4,
@@ -127,13 +146,25 @@ def main():
                              'Needed at 30 kK, log g 5.3 (S III 702.8 on O III 702.8)')
     parser.add_argument('--levels', action='append', default=[],
                         help='override an atom size, ELEMENT:CHARGE=COUNT (e.g. C:1=200)')
+    parser.add_argument('--metal-free-structure', action='store_true',
+                        help='accept an LTE host without metals in its structure.  The default recipe runs '
+                             'sdb_lte_hhe.py with the same --abundance values (metal-blanketed structure)')
     args = parser.parse_args()
     if args.output.exists():
         raise FileExistsError('choose a new output directory')
-    args.output.mkdir(parents=True)
     abundances = dict((k, float(v)) for k, v in (item.split('=') for item in (args.abundance or ['C=-4.0'])))
     if set(abundances) - set(ELEMENT_LEVELS):
         raise SystemExit(f'configured elements: {sorted(ELEMENT_LEVELS)}')
+    # The LTE structure should carry the same metals (sdb_lte_hhe.py --abundance).
+    structure = json.loads((args.lte_model / 'run-summary.json').read_text())['config'].get('abundances') or {}
+    requested = {**abundances, **dict((k, float(v)) for k, v in (item.split('=') for item in args.lte_abundance))}
+    if not structure and not args.metal_free_structure:
+        raise SystemExit('the LTE host has no metals in its structure: run sdb_lte_hhe.py with the same '
+                         '--abundance values (the default, metal-blanketed recipe) or pass --metal-free-structure')
+    differing = sorted(e for e in requested if abs(structure.get(e, -99.0) - requested[e]) > 0.05) if structure else []
+    if differing:
+        print(f'warning: the LTE structure abundances differ for {differing}', flush=True)
+    args.output.mkdir(parents=True)
 
     data = ModelData.default(args.data_root)
     model, atmosphere, state, summary = load_host(args.lte_model, args.hybrid_model, data)
@@ -153,10 +184,9 @@ def main():
     if 'O' in counts:
         found, found_audit = oxygen_collisions(bundled.CHIANTI_OXYGEN, database, counts['O'], charges=(2,))
         collisions.update(found); audit.update({f'O {k}': v for k, v in found_audit.items()})
-    thresholds = {}
-    if 'C' in counts:
-        thresholds['C'] = {2: read_tlusty_photoionization_threshold_data(data.tlusty_atoms / 'c3.dat'),
-                           3: read_tlusty_photoionization_threshold_data(data.tlusty_atoms / 'c4_35+2lev.dat')}
+    thresholds = {e: {q: read_tlusty_photoionization_threshold_data(data.tlusty_atoms / name)
+                      for q, name in TLUSTY_PHOTOIONIZATION[e].items() if q in counts[e]}
+                  for e in counts if e in TLUSTY_PHOTOIONIZATION}
     # Uniform sampling: a fine grid only around a fixed line list misses any
     # other line (e.g. O II 4591) between coarse samples.
     wavelength = np.arange(3700., 7000., args.step)
@@ -224,8 +254,7 @@ def main():
         collision_data=collisions, accelerated_lambda=not args.no_accelerated_lambda,
         damping=args.damping, acceleration_depth=args.acceleration_depth,
         mali_overlap_velocity=args.mali_overlap_velocity or None, profile_block_tolerance=args.profile_block_tolerance,
-        mali_overlap_mode=args.mali_overlap_mode, acceleration_scope=args.acceleration_scope,
-        acceleration_step_limit=args.acceleration_step_limit, maximum_iterations=args.maximum_iterations,
+        mali_overlap_mode=args.mali_overlap_mode, maximum_iterations=args.maximum_iterations,
         tolerance=args.tolerance,
         n_angle=model.n_angle, require_convergence=False, iteration_callback=progress,
         # Solar-like sdB carbon is ~0.14% by mass: it changes the host's mean
@@ -238,16 +267,18 @@ def main():
                                                 for f in ('population_density', 'lte_population_density')})
     (args.output / 'run-summary.json').write_text(json.dumps(dict(
         host=dict(lte=str(args.lte_model), hybrid=str(args.hybrid_model), **summary), abundances=abundances,
+        structure_abundances=structure,
         lte_abundances=lte_abundances, lte_minimum_oscillator_strength=args.lte_minimum_oscillator_strength,
         heavy_abundances=heavy_abundances, heavy_lines=0 if heavy is None else len(heavy.lines),
         levels_per_charge=counts, converged=bool(result.converged), iterations=int(result.iterations),
+        opacity_project_photoionization={e: {q: TLUSTY_PHOTOIONIZATION[e][q] for q in t}
+                                         for e, t in thresholds.items()},
         population_defect=float(result.population_defect), elapsed_seconds=time.monotonic() - start,
         chianti_collision_pairs={k: v['selected_pairs'] for k, v in audit.items()}, history=history,
         element_population_defect_history=result.metadata.get('element_population_defect_history'),
         worst_population_defect=result.metadata.get('worst_population_defect'),
         accelerated_updates=result.metadata.get('accelerated_updates'),
-        acceleration_outcomes=result.metadata.get('acceleration_outcomes'),
-        acceleration_scope=args.acceleration_scope, acceleration_step_limit=args.acceleration_step_limit),
+        acceleration_outcomes=result.metadata.get('acceleration_outcomes')),
         indent=2, default=str) + '\n')
     print(f'converged={result.converged} iterations={result.iterations} defect={result.population_defect:.3g} '
           f'({time.monotonic() - start:.0f} s)', flush=True)

@@ -88,8 +88,7 @@ def one_shot_main(spectral_type: str) -> None:
     parser.add_argument("--wavelength-min", type=float)
     parser.add_argument("--wavelength-max", type=float)
     parser.add_argument("--wavelength-step", type=float)
-    parser.add_argument("--synthesize-atmosphere", "--restart-atmosphere", type=Path,
-                        dest="restart_atmosphere",
+    parser.add_argument("--synthesize-atmosphere", type=Path,
                         help="diagnostic spectrum on a fixed atmosphere; does not resume a solve")
     parser.add_argument("--research-data", type=Path,
                         help="directory containing the qualified molecular DAB tables")
@@ -107,9 +106,6 @@ def one_shot_main(spectral_type: str) -> None:
     if kind == "DZ":
         parser.add_argument("--abundance", action="append", type=_assignment,
                             help="replace defaults with Element=log10(N/He)")
-        parser.add_argument("--strong-line-atomic-data",
-                            choices=("stout", "nist-asd"),
-                            default=DZConfig().strong_line_atomic_data)
     if kind == "D6":
         parser.add_argument("--abundance", action="append", type=_assignment,
                             help="Element=log10 N(X)/N(reference); replaces the J1637 defaults")
@@ -138,9 +134,6 @@ def one_shot_main(spectral_type: str) -> None:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
         parser.add_argument("--mass-fraction", action="append", type=_assignment)
         parser.add_argument("--target-name", default="PG 1424+535")
-        parser.add_argument("--oxygen-atom", choices=("compact14", "extended54-complete"), default="extended54-complete")
-        parser.add_argument("--refine-upper-atmosphere", action=argparse.BooleanOptionalAction, default=True,
-                            help="converge tau_Ross < 1e-3 to local radiative equilibrium and re-certify (default)")
         parser.add_argument("--radiative-acceleration", action="store_true",
                             help="include radiation pressure in hydrostatic equilibrium")
     args = parser.parse_args()
@@ -160,16 +153,15 @@ def one_shot_main(spectral_type: str) -> None:
 
     data = ModelData.default(args.data_root)
     if kind == "PG1159":
-        if args.restart_atmosphere is not None:
+        if args.synthesize_atmosphere is not None:
             parser.error("PG1159 requires a cold start")
         defaults = PG1159Config()
         config = PG1159Config(
             defaults.effective_temperature if args.teff is None else args.teff,
             defaults.logg if args.logg is None else args.logg,
             dict(args.mass_fraction) if args.mass_fraction else defaults.mass_fractions,
-            args.target_name, args.quality, args.oxygen_atom,
-            include_radiative_acceleration=args.radiative_acceleration,
-            refine_upper_atmosphere=args.refine_upper_atmosphere)
+            args.target_name, args.quality,
+            include_radiative_acceleration=args.radiative_acceleration)
         def progress(iteration, atmosphere, diagnostics):
             print(
                 "PG1159 "
@@ -190,7 +182,7 @@ def one_shot_main(spectral_type: str) -> None:
         print(f"Wrote {directory}")
         return
     if kind == "DAH":
-        if args.restart_atmosphere is not None:
+        if args.synthesize_atmosphere is not None:
             parser.error("DAH one-shot runs are cold starts")
         defaults = DAHConfig()
         config = DAHConfig(
@@ -241,7 +233,7 @@ def one_shot_main(spectral_type: str) -> None:
         print(f"Wrote {directory}")
         return
     if kind == "D6":
-        if args.restart_atmosphere is not None:
+        if args.synthesize_atmosphere is not None:
             parser.error("D6 one-shot runs are cold starts")
         defaults = D6Config()
         config = D6Config(
@@ -317,13 +309,12 @@ def one_shot_main(spectral_type: str) -> None:
             abundances=dict(args.abundance) if args.abundance else defaults.abundances,
             log_hydrogen_abundance=args.log_h_he,
             quality=args.quality,
-            strong_line_atomic_data=args.strong_line_atomic_data,
             lyman_profile_source=args.lyman_profiles,
         )
         composition = "helium"
         compute = compute_dz
 
-    if args.restart_atmosphere is None:
+    if args.synthesize_atmosphere is None:
         run = run_model(config, args.output, data=data, wavelength=wavelength,
                         research_data=args.research_data,
                         require_convergence=args.require_convergence)
@@ -335,7 +326,7 @@ def one_shot_main(spectral_type: str) -> None:
     if args.output.exists():
         parser.error("choose a new output directory; existing results are never overwritten")
     atmosphere = None
-    if args.restart_atmosphere is not None:
+    if args.synthesize_atmosphere is not None:
         checkpoint_kwargs = {}
         if kind == "DAB":
             checkpoint_kwargs["log_hydrogen_to_helium"] = config.log_hydrogen_to_helium
@@ -347,7 +338,7 @@ def one_shot_main(spectral_type: str) -> None:
                 trihydrogen_ion_partition_model=_H3PLUS_PARTITION_MODEL,
             )
         atmosphere = load_atmosphere_checkpoint(
-            args.restart_atmosphere,
+            args.synthesize_atmosphere,
             config.effective_temperature,
             config.logg,
             composition,

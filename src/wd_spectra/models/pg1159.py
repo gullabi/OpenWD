@@ -1,4 +1,10 @@
-"""Cold-start homogeneous PG 1159 models with the shared nonlinear solver."""
+"""Public PG 1159 model: cold-start He/C/O NLTE atmospheres and spectra.
+
+:func:`compute_pg1159` solves a homogeneous He/C/O NLTE structure with the
+shared nonlinear solver, refines the upper atmosphere to local radiative
+equilibrium, and synthesizes the spectrum with an expanded formal atom that
+adds the other requested elements as NLTE passengers.
+"""
 from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Mapping
@@ -34,17 +40,14 @@ class PG1159Config:
     )
     target_name: str = "PG 1424+535"
     quality: Quality = "standard"
-    oxygen_atom: str = "extended54-complete"
     include_radiative_acceleration: bool = False
     population_maximum_iterations: int = 120
     population_tolerance: float = 1e-2
-    # Converge the upper atmosphere (tau_Ross < 1e-2) to local radiative
-    # equilibrium after certification and certify the refined structure.
-    # Default since 2026-10-14: without it the layers above tau_Ross ~ 1e-3
-    # stay near the gray seed. Their heating residual passes the gate but
-    # barely depends on temperature, so they are not in local radiative
-    # equilibrium. Either way the certificate scope is spectrum-qualified.
-    refine_upper_atmosphere: bool = True
+    # After certification the upper atmosphere is converged to local
+    # radiative equilibrium and the refined structure is certified again.
+    # Without this step the layers above tau_Ross ~ 1e-3 stay near the gray
+    # seed: their heating residual passes the gate but barely depends on
+    # temperature.
     # Rosseland depth above which the refinement imposes local radiative
     # equilibrium; Unsold-Lucy flux corrections apply below it. With 1e-2 the
     # line-dominated mid-layers (1e-3 < tau_Ross < 1e-2) are ill-conditioned
@@ -58,11 +61,10 @@ class PG1159Config:
     # disable the fallback.
     local_energy_minimum_rosseland_depth: float = 1e-5
     maximum_local_energy_minimum_rosseland_depth: float = 1e-3
-    # Formal-model atomic upgrades (see _pg1159_rydberg): explicit hydrogenic
-    # O VI/C IV Rydberg shells, same-shell electron collisions, and linear
-    # Stark profiles for high C IV/C VI lines. Enabling them also tightens
-    # the formal population tolerance to 1e-3.
-    rydberg_upgrades: bool = True
+
+
+# The O VI model atom of every PG 1159 model (see pg1159_oxygen).
+OXYGEN_ATOM = "extended54-complete"
 
 
 @dataclass(frozen=True)
@@ -88,14 +90,8 @@ def validate_config(config):
     ):
         raise ValueError("Teff must be positive and finite; logg must be finite")
     numerical_resolution(config.quality)
-    if config.oxygen_atom not in ("compact14", "extended54-complete"):
-        raise ValueError("unknown oxygen atom")
     if not isinstance(config.include_radiative_acceleration, bool):
         raise ValueError("include_radiative_acceleration must be boolean")
-    if not isinstance(config.refine_upper_atmosphere, bool):
-        raise ValueError("refine_upper_atmosphere must be boolean")
-    if not isinstance(config.rydberg_upgrades, bool):
-        raise ValueError("rydberg_upgrades must be boolean")
     for name in (
         "refinement_local_maximum_rosseland_depth",
         "local_energy_minimum_rosseland_depth",
@@ -131,7 +127,7 @@ def validate_config(config):
         )
 
 
-def required_atomic_files(data, oxygen_atom):
+def required_atomic_files(data):
     cache = data.cache
     paths = [
         data.ccc_hydrogen_collisions,
@@ -158,12 +154,11 @@ def required_atomic_files(data, oxygen_atom):
             "O_VII_syn",
         )
     ]
-    if oxygen_atom == "extended54-complete":
-        paths += [
-            cache / "sirocco-atomic/o_6_levels.dat",
-            cache / "sirocco-atomic/o_6_phot.dat",
-            cache / "chianti/o_6/o_6.scups",
-        ]
+    paths += [
+        cache / "sirocco-atomic/o_6_levels.dat",
+        cache / "sirocco-atomic/o_6_phot.dat",
+        cache / "chianti/o_6/o_6.scups",
+    ]
     return tuple(paths)
 
 
@@ -244,14 +239,14 @@ def compute_pg1159(
 ):
     """Build a fresh He/C/O atmosphere; return the common ModelResult.
 
-    Additional listed elements are included in the final line-formation
-    calculation, as in the development model. Their opacity is not fed back
-    into the structural solve. No previous model/checkpoint is loaded.
+    The structure is solved for He/C/O only.  Additional listed elements are
+    included in the final line-formation calculation; their opacity is not
+    fed back into the structural solve.  No previous model is loaded.
     """
     validate_config(config)
     wave = validate_wavelength(wavelength)
     data = ModelData.default() if data is None else data
-    files = required_atomic_files(data, config.oxygen_atom)
+    files = required_atomic_files(data)
     missing = [str(p) for p in files if not p.is_file()]
     if not (data.stout / "stout").is_dir():
         missing.append(str(data.stout / "stout"))
@@ -269,11 +264,10 @@ def compute_pg1159(
         e: full[e] / sum(full[k] for k in ("He", "C", "O")) for e in ("He", "C", "O")
     }
     resolution = numerical_resolution(config.quality)
-    # The PG1159 validation model is converged with the same 120-point,
-    # two-angle quadrature used by the development calculation.  Reusing the
-    # package-wide 300/3 standard atmosphere grid increased transfer work by
-    # nearly fourfold without changing the requested stellar model. Reserve
-    # the denser quadrature for production-quality resolution studies.
+    # Quick and standard PG 1159 structures use a 120-point, two-angle
+    # quadrature: the package-wide 300/3 standard grid nearly quadruples the
+    # transfer work without changing the spectrum.  Production quality uses
+    # the denser quadrature.
     structure_continuum, structure_angles = {
         "quick": (120, 2),
         "standard": (120, 2),
@@ -284,7 +278,6 @@ def compute_pg1159(
         heco,
         structure_only=True,
         population_iterations=config.population_maximum_iterations,
-        oxygen_atom_preset=config.oxygen_atom,
     )
     model = replace(
         model,
@@ -297,10 +290,9 @@ def compute_pg1159(
         config.logg,
         n_depth=resolution.n_depth,
         rosseland_frequency_points=structure_continuum,
-        # The validated legacy PG1159 structures end at tau_Ross=100.  The
-        # extra public decade to 1000 altered the hydrostatic column-mass grid
-        # without contributing to the emergent spectrum and introduced the
-        # deep, ill-conditioned residuals seen during migration.
+        # PG 1159 structures end at tau_Ross=100.  A further decade to 1000
+        # does not contribute to the emergent spectrum and makes the deepest
+        # residuals ill-conditioned.
         tau_max=100.0,
     )
     seed = model.rebuild_atmosphere(seed, seed.temperature, None)
@@ -309,28 +301,24 @@ def compute_pg1159(
     seed = gray_opacity_seed(
         model, seed, wavelength_points=structure_continuum
     )
-    refinement = None
-    if config.refine_upper_atmosphere:
-        from .._pg1159_ali_temperature import REFINEMENT_LINE_VELOCITY_SAMPLES_KMS
+    from .._pg1159_ali_temperature import REFINEMENT_LINE_VELOCITY_SAMPLES_KMS
 
-        refinement_model = replace(
-            model,
-            metal_rate_line_velocity_samples_kms=REFINEMENT_LINE_VELOCITY_SAMPLES_KMS,
-        )
-        # The refinement holds the pressure structure fixed; radiation
-        # pressure, when requested, enters the coupled Newton
-        # re-certification that follows (a separate pressure update inside
-        # the temperature refinement does not converge).
-        refinement = (
-            refinement_model,
-            structure_wavelength(refinement_model, structure_continuum),
-            {
-                "include_radiative_acceleration": False,
-                "local_maximum_rosseland_depth": (
-                    config.refinement_local_maximum_rosseland_depth
-                ),
-            },
-        )
+    refinement_model = replace(
+        model,
+        metal_rate_line_velocity_samples_kms=REFINEMENT_LINE_VELOCITY_SAMPLES_KMS,
+    )
+    # The refinement holds the pressure structure fixed; radiation pressure,
+    # when requested, enters the coupled Newton re-certification that
+    # follows.
+    refinement = (
+        refinement_model,
+        structure_wavelength(refinement_model, structure_continuum),
+        {
+            "local_maximum_rosseland_depth": (
+                config.refinement_local_maximum_rosseland_depth
+            ),
+        },
+    )
     user_callback = (
         None
         if iteration_callback is None
@@ -353,15 +341,11 @@ def compute_pg1159(
                 maximum_iterations=resolution.maximum_iterations,
                 cold_start=True,
                 refinement=(
-                    None
-                    if refinement is None
-                    else (
-                        replace(
-                            refinement[0],
-                            atmosphere_local_energy_minimum_rosseland_depth=gate,
-                        ),
-                        *refinement[1:],
-                    )
+                    replace(
+                        refinement[0],
+                        atmosphere_local_energy_minimum_rosseland_depth=gate,
+                    ),
+                    *refinement[1:],
                 ),
                 include_radiative_acceleration=config.include_radiative_acceleration,
                 iteration_callback=(
@@ -383,19 +367,19 @@ def compute_pg1159(
     from .._convergence import recorded_equilibrium_status
 
     status = recorded_equilibrium_status(result.atmosphere.metadata)
-    formal_model = model
     state = result.population_state
     atmosphere = result.atmosphere
-    formal_tolerance = (
-        1.0e-3 if config.rydberg_upgrades else max(config.population_tolerance, 1.0e-2)
-    )
+    # The explicit Rydberg shells of the formal atom start from the
+    # structural anchor and need a real fixed point: 1e-3 closed in 2-74
+    # iterations across the published-parameter suite.  The He/C/O structure
+    # is independently certified at config.population_tolerance.
+    formal_tolerance = 1.0e-3
     if set(full) - {"He", "C", "O"}:
         formal_model, _ = build_model(
             data,
             full,
             structure_only=False,
             population_iterations=config.population_maximum_iterations,
-            oxygen_atom_preset=config.oxygen_atom,
         )
         formal_model = replace(
             formal_model,
@@ -409,21 +393,13 @@ def compute_pg1159(
             ),
             metal_population_damping=1.0,
             helium_population_damping=1.0,
-            # The expanded trace-element atom only affects the formal
-            # spectrum.  Its fixed point develops a roughly 0.6% numerical
-            # floor while the optical spectrum is already stable, so do not
-            # force the formal solve below one percent.  The He/C/O structure
-            # is independently certified at config.population_tolerance.
-            # With the Rydberg upgrades the explicit high shells start from
-            # the structural anchor and need a real fixed point: 1e-3 closed
-            # in 2-74 iterations across the published-parameter suite.
             metal_population_relative_tolerance=formal_tolerance,
             atmosphere_local_energy_minimum_rosseland_depth=gate,
             helium_model=replace(
                 formal_model.helium_model, population_n_angle=structure_angles
             ),
         )
-    elif config.rydberg_upgrades:
+    else:
         # He/C/O only: the formal solve runs on the structural atom, with the
         # same undamped map as the trace-element branch. The builder's 0.25
         # metal damping left RX J0122.9-7521 short of the 1e-3 tolerance
@@ -434,28 +410,29 @@ def compute_pg1159(
             metal_population_damping=1.0,
             helium_population_damping=1.0,
         )
-    if config.rydberg_upgrades:
-        from .._pg1159_rydberg import with_pg1159_rydberg_upgrades
+    # Formal-atom upgrades (see _pg1159_rydberg): explicit hydrogenic
+    # O VI/C IV Rydberg shells, same-shell electron collisions, and linear
+    # Stark profiles for high C IV/C VI lines.
+    from .._pg1159_rydberg import with_pg1159_rydberg_upgrades
 
-        formal_model = with_pg1159_rydberg_upgrades(
-            replace(
-                formal_model,
-                # The explicit Rydberg shells start from the structural anchor;
-                # RX J0122.9-7521 needed 393 undamped iterations to reach 1e-3.
-                metal_population_iterations=max(
-                    formal_model.metal_population_iterations, 800
-                ),
-            )
-        )
-    if formal_model is not model:
-        formal_equations = PG1159Equations(
-            atmosphere,
+    formal_model = with_pg1159_rydberg_upgrades(
+        replace(
             formal_model,
-            structure_wavelength(formal_model, structure_continuum),
-            radiative_acceleration=False,
+            # The explicit Rydberg shells start from the structural anchor;
+            # RX J0122.9-7521 needed 393 undamped iterations to reach 1e-3.
+            metal_population_iterations=max(
+                formal_model.metal_population_iterations, 800
+            ),
         )
-        formal_equations.anchor = state
-        atmosphere, state = formal_equations.material(formal_equations.initial_state())
+    )
+    formal_equations = PG1159Equations(
+        atmosphere,
+        formal_model,
+        structure_wavelength(formal_model, structure_continuum),
+        radiative_acceleration=False,
+    )
+    formal_equations.anchor = state
+    atmosphere, state = formal_equations.material(formal_equations.initial_state())
     c = formal_model.transfer_coefficients(atmosphere, wave, state)
     _, radiation, closure = transfer_field(atmosphere, c, n_angle=structure_angles)
     # Same NLTE populations without any bound-bound terms.
@@ -519,13 +496,12 @@ def compute_pg1159(
         spectrum,
         config,
         {
-            "experimental": True,
             "cold_start": True,
             "stellar_parameters_fixed": True,
             "mass_fractions": full,
             "structure_mass_fractions": heco,
             "trace_opacity_in_structure": False,
-            "oxygen_atom": config.oxygen_atom,
+            "oxygen_atom": OXYGEN_ATOM,
             "structure_continuum_points": structure_continuum,
             "structure_angle_points": structure_angles,
             "structure_maximum_rosseland_depth": 100.0,
@@ -551,15 +527,10 @@ def compute_pg1159(
             "hydrogenic_linear_stark_components": PG1159_HYDROGENIC_STARK_COMPONENTS,
             "refinement_local_maximum_rosseland_depth": (
                 config.refinement_local_maximum_rosseland_depth
-                if config.refine_upper_atmosphere
-                else None
             ),
             "local_energy_minimum_rosseland_depth": gate,
             "local_energy_gate_restarts": gate_restarts,
-            "rydberg_upgrades": config.rydberg_upgrades,
-            "formal_population_tolerance": (
-                formal_tolerance if formal_model is not model else None
-            ),
+            "formal_population_tolerance": formal_tolerance,
         },
         population_state=PG1159PopulationResult(
             result.population_state, state, atmosphere

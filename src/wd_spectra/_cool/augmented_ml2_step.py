@@ -1,20 +1,24 @@
-"""Coupled temperature/element-velocity proposal; no eliminated trial bounds.
+"""Coupled temperature/element-velocity proposal of the dense-helium worker.
 
-The square augmented system contains energy equations AND exact ML2
-temperature-gradient compatibility. Auxiliary flux is only a proposal;
-the outer solver evaluates flux from the actual temperature gradient.
+The unknowns are the log-temperature corrections and the signed ML2 element
+velocities of the interfaces. The square augmented system contains the local
+energy equations and the exact ML2 temperature-gradient compatibility, scaled
+by `ml2_compatibility_scaling.scaled_compatibility`; no trial bound is
+eliminated. The auxiliary convective flux is only a proposal: the outer
+solver evaluates the flux from the actual temperature gradient. With
+``pseudo_time_step`` the energy rows gain the pseudo-time term used by
+`pseudo_time.pseudo_time_initializer`.
 """
 import logging
 import numpy as np
 from scipy.optimize import least_squares
+from .ml2_compatibility_scaling import scaled_compatibility
 from .radiative_rates import radiative_rates
 from wd_spectra.constants import STEFAN_BOLTZMANN
-from wd_spectra._ml2_auxiliary import (ml2_auxiliary_from_gradient,
-    ml2_auxiliary_compatibility,ml2_scaled_coefficients)
+from wd_spectra._ml2_auxiliary import ml2_auxiliary_from_gradient
 
 
-def augmented_model(evaluation,*,velocity_scaled_compatibility=False,
-                    thermal_scaled_compatibility=False,pseudo_time_step=None):
+def augmented_model(evaluation,*,thermal_scaled_compatibility=False,pseudo_time_step=None):
     if pseudo_time_step is not None and (not np.isfinite(pseudo_time_step) or pseudo_time_step<=0):
         raise ValueError('pseudo time step must be positive finite')
     p=evaluation.payload
@@ -24,22 +28,14 @@ def augmented_model(evaluation,*,velocity_scaled_compatibility=False,
     a,b,c=(tr[k][1:] for k in ('adiabatic_gradient','ml2_radiative_loss','ml2_flux_coefficient'))
     y0=ml2_auxiliary_from_gradient(p['temperature_gradient'][1:],a,b,c,target)
     ys=np.maximum(1.,abs(y0))
-    ca,cb=ml2_scaled_coefficients(b,c,target)
-    compatibility_scale=ca*ys+cb*ys**2
     r=p['radiative_flux_interface']/target
     rj=p['radiative_flux_log_temperature_jacobian']/target
-    e=p['radiative_cell_energy_defect']/target
-    ej=p['radiative_cell_energy_log_temperature_jacobian']/target
-    emission=p['thermal_cell_emission']/target
-    emission_j=p['thermal_cell_emission_log_temperature_jacobian']/p['thermal_cell_emission'][:,None]
     gradient=p['temperature_gradient'][1:]
     operator=p['interface_gradient_operator'][1:]
     material=p['diagnostic_material_model']
     def model(z):
         dt,y=z[:n],y0+ys*z[n:]
         values,responses=material(dt)
-        defect,gj,yj=ml2_auxiliary_compatibility(gradient+operator@dt,y,
-            tuple(v[1:] for v in values),tuple(v[1:] for v in responses),operator,target)
         flux=np.r_[0.,np.maximum(y,0)**3]
         fj=np.zeros((n,n-1));fj[1:]=np.diag(3*np.maximum(y,0)**2*ys)
         exchange,exchange_j,thermal,thermal_j=radiative_rates(p,dt)
@@ -61,29 +57,29 @@ def augmented_model(evaluation,*,velocity_scaled_compatibility=False,
             energy=r+rj@dt+flux-1
             energy[:-1]-=q
             energy_j=np.hstack((rj,fj));energy_j[:-1]-=np.hstack((q_t,q_y))
-        if velocity_scaled_compatibility:
-            from .scaled_ml2_compatibility import scaled_compatibility
-            scale_options={}
-            if thermal_scaled_compatibility:
-                # Adjacent-cell thermal emission gives the local energy
-                # resolution required of this interface's physical ML2 flux.
-                face_thermal=np.r_[thermal[0],.5*(thermal[:-1]+thermal[1:]),thermal[-1]][1:]
-                face_thermal_j=np.vstack((thermal_j[0],.5*(thermal_j[:-1]+thermal_j[1:]),thermal_j[-1]))[1:]
-                scale_options=dict(thermal_scale=face_thermal,thermal_scale_jacobian=face_thermal_j)
-            compatibility,gj,yj=scaled_compatibility(gradient+operator@dt,y,
-                tuple(v[1:] for v in values),tuple(v[1:] for v in responses),operator,target,**scale_options)
-            compatibility_j=np.hstack((gj,np.diag(yj*ys)))
-        else:
-            compatibility=defect/compatibility_scale
-            compatibility_j=np.hstack((gj,np.diag(yj*ys)))/compatibility_scale[:,None]
+        scale_options={}
+        if thermal_scaled_compatibility:
+            # Adjacent-cell thermal emission gives the local energy
+            # resolution required of this interface's physical ML2 flux.
+            face_thermal=np.r_[thermal[0],.5*(thermal[:-1]+thermal[1:]),thermal[-1]][1:]
+            face_thermal_j=np.vstack((thermal_j[0],.5*(thermal_j[:-1]+thermal_j[1:]),thermal_j[-1]))[1:]
+            scale_options=dict(thermal_scale=face_thermal,thermal_scale_jacobian=face_thermal_j)
+        compatibility,gj,yj=scaled_compatibility(gradient+operator@dt,y,
+            tuple(v[1:] for v in values),tuple(v[1:] for v in responses),operator,target,**scale_options)
+        compatibility_j=np.hstack((gj,np.diag(yj*ys)))
         return np.r_[energy,compatibility],np.vstack((energy_j,compatibility_j))
     return model
 
 
-def augmented_step(state,evaluation,radius,budget,*,velocity_scaled_compatibility=False,
-                   thermal_scaled_compatibility=False,pseudo_time_step=None):
-    model=augmented_model(evaluation,velocity_scaled_compatibility=velocity_scaled_compatibility,
-                          thermal_scaled_compatibility=thermal_scaled_compatibility,pseudo_time_step=pseudo_time_step)
+def augmented_step(state,evaluation,radius,budget,*,thermal_scaled_compatibility=False,
+                   pseudo_time_step=None):
+    """Bounded least-squares proposal in state coordinates.
+
+    Log-temperature corrections are bounded by ``radius``; the velocities are
+    unbounded. Records the proposed velocities in the evaluation payload.
+    """
+    model=augmented_model(evaluation,thermal_scaled_compatibility=thermal_scaled_compatibility,
+                          pseudo_time_step=pseudo_time_step)
     n=len(state); evaluations=0
     cached_x=cached=None
     def values(z):

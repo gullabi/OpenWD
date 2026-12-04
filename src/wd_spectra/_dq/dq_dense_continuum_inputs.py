@@ -1,8 +1,12 @@
-"""Published input data for the DQ dense-continuum experiment.
+"""Published inputs of the dense-helium refractive index and He- correction.
 
-No stellar fit or observed flux enters these functions. The numerical
-interpolation/extrapolation choices are OURS, not undocumented claims about
-Blouin's private implementation. Sensitivity to them must be reported.
+Atomic and pair polarizabilities of helium and the Ross & Young (1986)
+pair potential, with the second-virial refractivity integral. The DQ
+refractive transfer (:mod:`.refractive_material`, through
+:mod:`.dq_pair_virial_quadrature`) and the dense He- free-free table builder
+(``tools/build_dq_dense_continuum.py``) use them. No stellar fit or observed
+flux enters these functions. The numerical interpolation and extrapolation
+choices are ours, not claims about Blouin's private implementation.
 """
 
 import numpy as np
@@ -24,8 +28,9 @@ SOURCES = {
 # Hattig et al. (1999) Table II: FCI/d-aug-cc-pVTZ-3321. Columns
 # R [a0], Delta-alpha-ave [10^-3 a.u.], Delta-S-ave(-4) [10^-3 a.u.].
 # This is the ISOTROPIC interaction polarizability, not its anisotropy.
-# Unlike modern Cencek et al. data, this historical dataset has a small
-# positive large-R branch. It is retained for this historical reproduction.
+# Unlike the later Cencek et al. data, this dataset has a small positive
+# large-R branch. It is kept as the published input of the reproduced
+# atmosphere prescription (SOURCES["atmosphere_prescription"]).
 HATTIG = np.array([
     [3.00, -132.476, -339.090], [3.50, -71.650, -212.383],
     [4.00, -33.684, -114.433], [4.15, -26.229, -92.936],
@@ -77,32 +82,24 @@ def atomic_polarizability(photon_energy_hartree):
     return _ATOM(w*w)
 
 
-def _continued(r, x, y, interpolator, short_range):
+def _continued(r, x, y, interpolator):
     # Published grids end at finite R. The large-R dipole-induced-dipole
     # leading term is R^-6; its coefficient is anchored at the last point.
-    # The unprovided short-range response is exposed as a sensitivity choice,
-    # not silently advertised as calculated molecular data.
+    # Inside the first published radius the response is held at its first
+    # value: no short-range molecular data are claimed.
     inside = interpolator(np.clip(r, x[0], x[-1]))
-    if short_range == "constant":
-        short = y[0]
-    elif short_range == "linear":
-        short = y[0]+(r-x[0])*(y[1]-y[0])/(x[1]-x[0])
-    elif short_range == "omit":
-        short = 0.
-    else:
-        raise ValueError("short_range must be constant, linear, or omit")
-    return np.where(r < x[0], short, np.where(r > x[-1], y[-1]*(x[-1]/r)**6, inside))
+    return np.where(r < x[0], y[0], np.where(r > x[-1], y[-1]*(x[-1]/r)**6, inside))
 
 
-def pair_response(radius_bohr, *, short_range):
+def pair_response(radius_bohr):
     r = np.asarray(radius_bohr, float)
     if np.any(~np.isfinite(r)) or np.any(r <= 0):
         raise ValueError("positive finite radius required")
-    return (_continued(r, _R, _STATIC, _ALPHA, short_range),
-            _continued(r, HATTIG[:, 0], HATTIG[:, 2]*1e-3, _DISPERSION, short_range))
+    return (_continued(r, _R, _STATIC, _ALPHA),
+            _continued(r, HATTIG[:, 0], HATTIG[:, 2]*1e-3, _DISPERSION))
 
 
-def pair_virial_integrals(temperature, *, short_range):
+def pair_virial_integrals(temperature):
     """Return static and omega**2 coefficients of Blouin's radial integral.
 
     Integrate each polynomial interval separately; include the long-range
@@ -114,7 +111,7 @@ def pair_virial_integrals(temperature, *, short_range):
         raise ValueError("positive finite temperature required")
     thermal = BOLTZMANN*temperature/HARTREE_ERG
     def integrand(r, index):
-        return pair_response(r, short_range=short_range)[index]*np.exp(
+        return pair_response(r)[index]*np.exp(
             -neutral_potential_hartree(r)/thermal)*r*r
     breaks = np.r_[_CORE, _R, np.inf]
     return np.array([sum(quad(integrand, left, right, args=(i,),
@@ -122,7 +119,7 @@ def pair_virial_integrals(temperature, *, short_range):
         for i in range(2)])
 
 
-def dielectric(temperature, number_density, photon_energy, *, short_range):
-    coefficients = pair_virial_integrals(temperature, short_range=short_range)
+def dielectric(temperature, number_density, photon_energy):
+    coefficients = pair_virial_integrals(temperature)
     pair = coefficients[0]+np.asarray(photon_energy)**2*coefficients[1]
     return dielectric_from_refractivity(number_density, atomic_polarizability(photon_energy), pair)
