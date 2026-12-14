@@ -2973,19 +2973,20 @@ cleanup:
  *   A = [[0, q, 0, v], [q, 0, rho_v, 0], [0, -rho_v, 0, rho_q], [v, 0, -rho_q, 0]].
  *
  * A^2 has two eigenvalues, t1 >= 0 >= t2, the roots of
- * t^2 - (eta^2 - rho^2) t - (eta.rho)^2 = 0 (the quartic of the Stokes
- * propagation matrix, Landi Degl'Innocenti & Landolfi 2004, Sect. 8.3).  A
- * function F of A splits into its even and odd parts in A,
+ * t^2 - (eta^2 - rho^2) t - (eta.rho)^2 = 0 (t1 = Lambda_+^2, t2 = -Lambda_-^2
+ * in the quartic of Landi Degl'Innocenti & Landolfi 2004, eqs. 8.32-8.33).
+ * A function F of A splits into its even and odd parts in A,
  * F(A) = Ge(A^2) + A Go(A^2), Ge(t) = [F(s) + F(-s)] / 2,
  * Go(t) = [F(s) - F(-s)] / (2 s), s = sqrt(t), and a function G of A^2 is
- * G(t2) + G[t1, t2] (A^2 - t2) (Hermite interpolation on the spectrum,
- * Higham 2008, Functions of Matrices, Sect. 1.2; the divided difference is
- * the derivative when t1 = t2 = 0, where A^4 = 0 but A^2 need not vanish).
+ * G(t2) + G[t1, t2] (A^2 - t2) (interpolation on the two-point spectrum of
+ * A^2; the divided difference is the derivative when t1 = t2, which also
+ * covers the matrices that cannot be diagonalized, their eq. A5.25).
  * So F(A) = c0 + c1 A + c2 A^2 + c3 A^3 with c2 = Ge[t1, t2],
  * c3 = Go[t1, t2], c0 = Ge(t2) - t2 c2 and c1 = Go(t2) - t2 c3, for
  * F0(x) = exp(-(1 + x) d) and F1(x) = (1 - exp(-(1 + x) d)) / (1 + x).
+ * For F0 this is their closed form (eq. 8.23) written as a polynomial in A.
  * Close to t1 = t2 the divided differences come from the Taylor series of F
- * at x = 0.  This replaces a batched eigendecomposition of every matrix.
+ * at x = 0.
  */
 #define STOKES_TAYLOR_TERMS 10
 

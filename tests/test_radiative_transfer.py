@@ -744,13 +744,14 @@ def _cell_weight_cases():
     return cases
 
 
-# Degenerate and extreme cells: no polarization, no absorption polarization, eta perpendicular to rho with
-# |eta| = |rho| (A nilpotent), complete polarization, Faraday rotation far above dichroism, a thick cell.
+# eta perpendicular to rho with |eta| = |rho|: A is nilpotent and M cannot be diagonalized.
+_NILPOTENT_CELL = (0.5, 0.0, 0.0, 0.5, 30.0)
+# Degenerate and extreme cells: no polarization, no dispersion, no dichroism, complete polarization,
+# Faraday rotation far above dichroism, a very thin cell.
 _SPECIAL_CELLS = [
     (0.0, 0.0, 0.0, 0.0, 1.0),
     (0.3, 0.2, 0.0, 0.0, 1.0),
     (0.0, 0.0, 2.0, -1.0, 1.0),
-    (0.5, 0.0, 0.0, 0.5, 30.0),
     (1.0, 0.0, 0.0, 0.0, 50.0),
     (0.6, 0.8, 0.0, 0.0, 7.0),
     (3.0e-5, 0.0, -2.4e3, 0.0, 4.5),
@@ -766,11 +767,11 @@ def test_stokes_cell_weights_match_matrix_exponential(monkeypatch, use_compiled)
     if use_compiled:
         if rt._rt is None or not hasattr(rt._rt, "stokes_cell_weights"):
             pytest.skip("optional C extension is not built")
-        cases = _cell_weight_cases() + _SPECIAL_CELLS
+        cases = _cell_weight_cases() + _SPECIAL_CELLS + [_NILPOTENT_CELL]
     else:
         monkeypatch.setattr(rt, "_rt", None)
-        # The eigendecomposition fallback cannot treat defective matrices (the nilpotent and unpolarized cells).
-        cases = _cell_weight_cases()
+        # The eigendecomposition is only good to ~1e-6 on the nilpotent cell.
+        cases = _cell_weight_cases() + _SPECIAL_CELLS
     matrices = np.array([_stokes_matrix(*case[:4]) for case in cases])
     delta = np.array([case[4] for case in cases])
     decay, first = rt._exponential_integral_weights(matrices, delta)
