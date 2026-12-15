@@ -1,7 +1,7 @@
 """Speed of the compiled Stokes cell weights and of the FFT Kramers--Kronig path against the routes they replace.
 
 Both are timed in one process against the replaced code, so the ratio, not the machine, is tested. The margins are
-far below the measured gains (x25 and x19 at these sizes on one core), so a loaded runner does not fail them.
+far below the measured gains (x17-x25 measured at these sizes on one core), so a loaded runner does not fail them.
 """
 
 import time
