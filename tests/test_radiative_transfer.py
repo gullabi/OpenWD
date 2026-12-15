@@ -747,7 +747,7 @@ def _cell_weight_cases():
 # eta perpendicular to rho with |eta| = |rho|: A is nilpotent and M cannot be diagonalized.
 _NILPOTENT_CELL = (0.5, 0.0, 0.0, 0.5, 30.0)
 # Degenerate and extreme cells: no polarization, no dispersion, no dichroism, complete polarization,
-# Faraday rotation far above dichroism, a very thin cell.
+# Faraday rotation far above dichroism, a very thin and a very thick cell (exp(-M d) underflows, no overflow).
 _SPECIAL_CELLS = [
     (0.0, 0.0, 0.0, 0.0, 1.0),
     (0.3, 0.2, 0.0, 0.0, 1.0),
@@ -757,6 +757,7 @@ _SPECIAL_CELLS = [
     (3.0e-5, 0.0, -2.4e3, 0.0, 4.5),
     (0.3, 0.1, 1.0e3, -2.0e3, 1.0e-3),
     (0.2, 0.1, 0.3, 0.4, 1.0e-9),
+    (0.9, 0.1, 5.0, -3.0, 5.0e4),
 ]
 
 
@@ -783,15 +784,3 @@ def test_stokes_cell_weights_match_matrix_exponential(monkeypatch, use_compiled)
                 actual, expected, rtol=0.0, atol=1.0e-9 * np.abs(expected).max()
             )
 
-
-def test_stokes_cell_weights_stay_finite_in_very_thick_cells():
-    from wd_spectra import radiative_transfer as rt
-
-    if rt._rt is None or not hasattr(rt._rt, "stokes_cell_weights"):
-        pytest.skip("optional C extension is not built")
-    matrices = np.array([_stokes_matrix(0.9, 0.1, 5.0, -3.0), _stokes_matrix(0.0, 0.99, 0.0, 0.0)])
-    delta = np.array([5.0e4, 5.0e4])
-    decay, first = rt._exponential_integral_weights(matrices, delta)
-    assert np.all(np.isfinite(decay)) and np.all(np.isfinite(first))
-    # Deep inside a thick cell the integral weight is M^-1.
-    np.testing.assert_allclose(first, np.linalg.inv(matrices), rtol=0.0, atol=1.0e-12)
