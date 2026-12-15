@@ -14,6 +14,7 @@ from scipy.special import dawsn
 from wd_spectra.atmosphere import gray_hydrogen_atmosphere
 from wd_spectra.constants import LIGHT_SPEED
 from wd_spectra.kurucz_griem import kurucz_griem_templates
+from wd_spectra import magnetic
 from wd_spectra.magnetic import (
     MagneticPhysics,
     PolarizedOpacity,
@@ -66,6 +67,33 @@ def test_hilbert_matches_the_gaussian_dawson_partner():
     exact = -(2 / np.sqrt(np.pi)) * dawsn(u)
     assert np.max(np.abs(psi - exact)) < 1e-4
 
+
+
+def test_uniform_wavelength_grid_matches_the_gaussian_dawson_partner():
+    # As above on nodes equally spaced in wavelength, the FFT block path of frequency_hilbert_dispersion.
+    w = 1e-3
+    blue, red = _mesh([NU0 + 12 * w, NU0 - 12 * w])
+    wavelength = np.linspace(blue, red, 4001)
+    assert magnetic._uniform_wavelength_block(wavelength[::-1].copy()) == (0, 4001)
+    u = (LIGHT_SPEED / (wavelength * 1e-8) / 1e15 - NU0) / w
+    psi = _psi(wavelength, np.exp(-u**2))
+    exact = -(2 / np.sqrt(np.pi)) * dawsn(u)
+    assert np.max(np.abs(psi - exact)) < 1e-4
+
+
+def test_uniform_wavelength_block_matches_the_direct_sum(monkeypatch):
+    # An observation grid with geometric tails, as in rwa_dispersion: the block path against the direct sum.
+    core = np.arange(4800.0, 5400.25, 0.5)
+    wavelength = np.unique(np.concatenate((np.geomspace(100.0, core[0], 301)[:-1], core,
+                                           np.geomspace(core[-1], 5.0e5, 201)[1:])))
+    edges = np.stack([np.where(wavelength < edge, (wavelength / edge) ** 3, 0.0) for edge in (3646.0, 8204.0)], axis=1)
+    lines = 3.0 / (1.0 + ((wavelength - 5000.0) / 0.8) ** 2) + 1.0 / (1.0 + ((wavelength - 5100.0) / 40.0) ** 2)
+    profile = np.column_stack((edges[:, 0] + lines, 0.5 * edges[:, 1] + 2.0 * lines, edges.sum(axis=1)))
+    assert magnetic._uniform_wavelength_block(wavelength[::-1].copy()) == (200, 1401)
+    fast = frequency_hilbert_dispersion(wavelength, profile)
+    monkeypatch.setattr(magnetic, "_uniform_wavelength_block", lambda wavelength: None)
+    direct = frequency_hilbert_dispersion(wavelength, profile)
+    np.testing.assert_allclose(fast, direct, rtol=0.0, atol=1e-9 * np.abs(direct).max())
 
 def test_coincident_frequency_nodes_do_not_change_or_poison_the_partner():
     w = 1e-3

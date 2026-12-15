@@ -217,6 +217,12 @@ def frequency_hilbert_dispersion(
     ``psi = -H`` is positive on the low-frequency side of an isolated line,
     the Faraday--Voigt convention of
     :func:`emergent_stokes_specific_intensity`.
+
+    When at least ``_UNIFORM_BLOCK_MINIMUM`` consecutive nodes are equally
+    spaced in wavelength (an observation grid), the same sum is evaluated
+    with that block's self-interaction as an FFT convolution
+    (:func:`_hilbert_with_uniform_block`); the result is unchanged to
+    rounding.
     """
 
     profile = np.asarray(absorption_profile, dtype=np.float64)
@@ -254,6 +260,10 @@ def frequency_hilbert_dispersion(
                 keep[j] = False
             else:
                 anchor = j
+    if keep.all():
+        block = _uniform_wavelength_block(np.asarray(wavelength_angstrom, dtype=np.float64)[::-1])
+        if block is not None:
+            return np.asarray(-_hilbert_with_uniform_block(frequency_all, values_all, block, chunk)[::-1])
     frequency = frequency_all[keep]
     values = values_all[keep]
     step = np.diff(frequency)
@@ -278,6 +288,96 @@ def frequency_hilbert_dispersion(
             logarithm @ alpha + x[:, None] * (logarithm @ beta) - constant
         ) / PI
     return np.asarray(-result[::-1])
+
+
+
+_UNIFORM_BLOCK_MINIMUM = 1024
+
+
+def _uniform_wavelength_block(wavelength: FloatArray) -> tuple[int, int] | None:
+    """Longest run ``[start, stop)`` of nodes equally spaced in wavelength.
+
+    Equal spacing means within 1e-10 of the step of the run's own linear
+    grid. Returns ``None`` below ``_UNIFORM_BLOCK_MINIMUM`` nodes.
+    """
+
+    step = np.diff(wavelength)
+    breaks = np.flatnonzero(np.abs(np.diff(step)) > 1.0e-9 * np.abs(step[1:])) + 1
+    starts = np.concatenate(([0], breaks))
+    stops = np.concatenate((breaks, [step.size])) + 1
+    longest = int(np.argmax(stops - starts))
+    start, stop = int(starts[longest]), int(stops[longest])
+    if stop - start < _UNIFORM_BLOCK_MINIMUM:
+        return None
+    run = wavelength[start:stop]
+    spacing = (run[-1] - run[0]) / (run.size - 1)
+    if np.max(np.abs(run - run[0] - spacing * np.arange(run.size))) > 1.0e-10 * abs(spacing):
+        return None
+    return start, stop
+
+
+def _hilbert_with_uniform_block(
+    frequency: FloatArray, values: FloatArray, block: tuple[int, int], chunk: int
+) -> FloatArray:
+    """``pi H`` of :func:`frequency_hilbert_dispersion` at every node.
+
+    Same closed form, written per slope jump ``beta_j`` of the interpolant,
+    ``pi H(x) = sum_j beta_j (x - y_j) ln|x - y_j| + f_0 ln|x - y_0|
+    - f_N ln|x - y_N| - (f_N - f_0)`` (ascending frequency ``y``). On the
+    block, wavelengths ``lambda_k = lambda_a + k d`` give
+    ``x_i - y_j = (c d)(i - j) / (lambda_i lambda_j)`` (frequencies here are
+    ``c / lambda``), so its self-interaction is a convolution in ``i - j``
+    plus separable terms. All other pairs are summed directly.
+    """
+
+    n, depth = values.shape
+    slope = np.diff(values, axis=0) / np.diff(frequency)[:, np.newaxis]
+    zero = np.zeros((1, depth))
+    beta = np.vstack((slope, zero)) - np.vstack((zero, slope))
+    start, stop = block
+    size = stop - start
+    total = np.zeros((n, depth))
+    # Block self-interaction. In ascending frequency the block's wavelengths
+    # decrease by a constant d = lambda_start - lambda_(start+1).
+    wave = 1.0 / frequency[start:stop]  # in units of 1 / (1e15 Hz); c drops out below
+    spacing = (wave[0] - wave[-1]) / (size - 1)
+    log_wave = np.log(wave)
+    weight = beta[start:stop] / wave[:, np.newaxis]
+    index = np.arange(size, dtype=np.float64)
+    first = index[:, np.newaxis] * weight.sum(axis=0) - index @ weight
+    weighted = weight * log_wave[:, np.newaxis]
+    second = index[:, np.newaxis] * weighted.sum(axis=0) - index @ weighted
+    offset = np.arange(-(size - 1), size, dtype=np.float64)
+    kernel = offset * np.log(np.where(offset == 0.0, 1.0, np.abs(offset)))
+    length = 1 << int(np.ceil(np.log2(3 * size - 2)))
+    convolution = np.fft.irfft(
+        np.fft.rfft(kernel, length)[:, np.newaxis] * np.fft.rfft(weight, length, axis=0),
+        length,
+        axis=0,
+    )[size - 1 : 2 * size - 1]
+    total[start:stop] = (spacing / wave)[:, np.newaxis] * (
+        (np.log(spacing) - log_wave)[:, np.newaxis] * first - second + convolution
+    )
+
+    def pairs(rows: FloatArray, columns: slice) -> FloatArray:
+        difference = rows[:, np.newaxis] - frequency[np.newaxis, columns]
+        distance = np.abs(difference)
+        return (difference * np.log(np.where(distance > 0.0, distance, 1.0))) @ beta[columns]
+
+    outside = np.concatenate((np.arange(start), np.arange(stop, n)))
+    for first_row in range(0, outside.size, chunk):
+        rows = outside[first_row : first_row + chunk]
+        total[rows] += pairs(frequency[rows], slice(start, stop))
+    for columns in (slice(0, start), slice(stop, n)):
+        if columns.stop > columns.start:
+            for first_row in range(0, n, chunk):
+                total[first_row : first_row + chunk] += pairs(
+                    frequency[first_row : first_row + chunk], columns
+                )
+    for node, sign in ((0, 1.0), (n - 1, -1.0)):
+        distance = np.abs(frequency - frequency[node])
+        total += sign * np.log(np.where(distance > 0.0, distance, 1.0))[:, np.newaxis] * values[node]
+    return (total - (values[-1] - values[0])[np.newaxis, :]) / PI
 
 
 # ---------------------------------------------------------------------------
