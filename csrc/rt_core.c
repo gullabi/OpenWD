@@ -2965,6 +2965,246 @@ cleanup:
     return result;
 }
 
+/*
+ * Cell weights of the linear DELO Stokes solution (radiative_transfer.py,
+ * _delo_linear_stokes): exp(-M d) and int_0^d exp(-M u) du for the
+ * dimensionless propagation matrix M = 1 + A with eta_U = rho_U = 0,
+ *
+ *   A = [[0, q, 0, v], [q, 0, rho_v, 0], [0, -rho_v, 0, rho_q], [v, 0, -rho_q, 0]].
+ *
+ * A^2 has two eigenvalues, t1 >= 0 >= t2, the roots of
+ * t^2 - (eta^2 - rho^2) t - (eta.rho)^2 = 0 (t1 = Lambda_+^2, t2 = -Lambda_-^2
+ * in the quartic of Landi Degl'Innocenti & Landolfi 2004, eqs. 8.32-8.33).
+ * A function F of A splits into its even and odd parts in A,
+ * F(A) = Ge(A^2) + A Go(A^2), Ge(t) = [F(s) + F(-s)] / 2,
+ * Go(t) = [F(s) - F(-s)] / (2 s), s = sqrt(t), and a function G of A^2 is
+ * G(t2) + G[t1, t2] (A^2 - t2) (interpolation on the two-point spectrum of
+ * A^2; the divided difference is the derivative when t1 = t2, which also
+ * covers the matrices that cannot be diagonalized, their eq. A5.25).
+ * So F(A) = c0 + c1 A + c2 A^2 + c3 A^3 with c2 = Ge[t1, t2],
+ * c3 = Go[t1, t2], c0 = Ge(t2) - t2 c2 and c1 = Go(t2) - t2 c3, for
+ * F0(x) = exp(-(1 + x) d) and F1(x) = (1 - exp(-(1 + x) d)) / (1 + x).
+ * For F0 this is their closed form (eq. 8.23) written as a polynomial in A.
+ * Close to t1 = t2 the divided differences come from the Taylor series of F
+ * at x = 0.
+ */
+#define STOKES_TAYLOR_TERMS 10
+
+static double
+stokes_phi(double z, double d)
+{
+    /* (1 - exp(-z d)) / z, continuous at z = 0. */
+    const double x = z * d;
+    if (fabs(x) < 1.0e-5) {
+        return d * (1.0 - x / 2.0 + x * x / 6.0);
+    }
+    return -expm1(-x) / z;
+}
+
+static void
+stokes_taylor(double d, double f[2][STOKES_TAYLOR_TERMS])
+{
+    /* f[0][n], f[1][n]: n-th Taylor coefficients of F0 and F1 at x = 0,
+       F0: exp(-d) (-d)^n / n!;  F1: (-1)^n P(n + 1, d), P the regularized
+       lower incomplete gamma function. */
+    const double damp = exp(-d);
+    double term = damp;
+    int n;
+    for (n = 0; n < STOKES_TAYLOR_TERMS; ++n) {
+        f[0][n] = term;
+        term *= -d / (n + 1);
+    }
+    if (d < 10.0) {
+        /* P(n + 1, d) = exp(-d) sum_m d^(n+1+m) / (n+1+m)! */
+        for (n = 0; n < STOKES_TAYLOR_TERMS; ++n) {
+            double power = 1.0, sum = 0.0;
+            int k, m;
+            for (k = 1; k <= n + 1; ++k) {
+                power *= d / k;
+            }
+            for (m = 0; m < 200; ++m) {
+                sum += power;
+                power *= d / (n + 2 + m);
+                if (power < 1.0e-17 * sum) {
+                    break;
+                }
+            }
+            f[1][n] = ((n & 1) ? -1.0 : 1.0) * damp * sum;
+        }
+    } else {
+        /* int_0^d u^n exp(-u) du = n I_(n-1) - d^n exp(-d); stable for d >= 10. */
+        double integral = -expm1(-d), power = 1.0, factorial = 1.0;
+        f[1][0] = integral;
+        for (n = 1; n < STOKES_TAYLOR_TERMS; ++n) {
+            power *= d;
+            factorial *= n;
+            integral = n * integral - power * damp;
+            f[1][n] = ((n & 1) ? -1.0 : 1.0) * integral / factorial;
+        }
+    }
+}
+
+static void
+stokes_even_odd(double t, double d, int which, const double *f, double *even, double *odd)
+{
+    /* f: Taylor coefficients of F_which, used only when |t| d^2 < 1e-8. */
+    if (fabs(t) * d * d < 1.0e-8) {
+        *even = f[0] + f[2] * t;
+        *odd = f[1] + f[3] * t;
+    } else if (t > 0.0) {
+        const double s = sqrt(t);
+        if (which == 0) {
+            /* exp(-d) cosh(s d) and -exp(-d) sinh(s d) / s without overflow. */
+            const double minus = exp(-d * (1.0 - s)), plus = exp(-d * (1.0 + s));
+            *even = 0.5 * (minus + plus);
+            *odd = -0.5 * (minus - plus) / s;
+        } else {
+            const double minus = stokes_phi(1.0 - s, d), plus = stokes_phi(1.0 + s, d);
+            *even = 0.5 * (plus + minus);
+            *odd = 0.5 * (plus - minus) / s;
+        }
+    } else {
+        const double b = sqrt(-t), damp = exp(-d);
+        const double cosine = cos(b * d), sine_over_b = sin(b * d) / b;
+        if (which == 0) {
+            *even = damp * cosine;
+            *odd = -damp * sine_over_b;
+        } else {
+            /* Real and imaginary part / b of (1 - exp(-(1 + i b) d)) / (1 + i b). */
+            const double real = 1.0 - damp * cosine, scale = 1.0 / (1.0 + b * b);
+            *even = (real + b * b * damp * sine_over_b) * scale;
+            *odd = (damp * sine_over_b - real) * scale;
+        }
+    }
+}
+
+static PyObject *
+stokes_cell_weights(PyObject *self, PyObject *args)
+{
+    PyObject *objects[7] = {NULL};
+    Py_buffer views[7] = {{0}};
+    PyObject *result = NULL;
+    Py_ssize_t count = 0;
+    int index;
+    (void)self;
+    if (!PyArg_ParseTuple(args, "OOOOOOO:stokes_cell_weights",
+            &objects[0], &objects[1], &objects[2], &objects[3],
+            &objects[4], &objects[5], &objects[6])) return NULL;
+    for (index = 0; index < 7; ++index) {
+        const int flags = PyBUF_FORMAT | PyBUF_ND | PyBUF_STRIDES |
+                          (index >= 5 ? PyBUF_WRITABLE : 0);
+        if (PyObject_GetBuffer(objects[index], &views[index], flags) < 0) goto cleanup;
+        if (!is_double_buffer(&views[index])) {
+            PyErr_SetString(PyExc_TypeError, "Stokes cell arrays must have native float64 dtype");
+            goto cleanup;
+        }
+        if (!PyBuffer_IsContiguous(&views[index], 'C')) {
+            PyErr_SetString(PyExc_ValueError, "Stokes cell arrays must be C-contiguous");
+            goto cleanup;
+        }
+        if (index == 0) count = views[0].shape[0];
+        if (index < 5 ? (views[index].ndim != 1 || views[index].shape[0] != count)
+                      : (views[index].ndim != 3 || views[index].shape[0] != count ||
+                         views[index].shape[1] != 4 || views[index].shape[2] != 4)) {
+            PyErr_SetString(PyExc_ValueError,
+                            "Stokes cell weights need q, v, rho_q, rho_v and delta of one length and (n, 4, 4) outputs");
+            goto cleanup;
+        }
+    }
+    {
+        const double *q = views[0].buf, *v = views[1].buf, *rho_q = views[2].buf,
+                     *rho_v = views[3].buf, *delta = views[4].buf;
+        double *outputs[2] = {views[5].buf, views[6].buf};
+        Py_BEGIN_ALLOW_THREADS
+        for (Py_ssize_t k = 0; k < count; ++k) {
+            double a[4][4] = {{0.0}}, a2[4][4], a3[4][4], f[2][STOKES_TAYLOR_TERMS];
+            const double d = delta[k];
+            const double h = 0.5 * (q[k] * q[k] + v[k] * v[k] - rho_q[k] * rho_q[k] - rho_v[k] * rho_v[k]);
+            const double g = q[k] * rho_q[k] + v[k] * rho_v[k];
+            const double root = hypot(h, g);
+            /* Larger-magnitude root directly, the other from t1 t2 = -g^2. */
+            const double large = h >= 0.0 ? h + root : h - root;
+            const double small = large != 0.0 ? -g * g / large : 0.0;
+            const double t1 = h >= 0.0 ? large : small, t2 = h >= 0.0 ? small : large;
+            const int close = (t1 - t2) * d * d < 1.0e-2;
+            int i, j, l, which;
+            a[0][1] = a[1][0] = q[k];
+            a[0][3] = a[3][0] = v[k];
+            a[1][2] = rho_v[k];
+            a[2][1] = -rho_v[k];
+            a[2][3] = rho_q[k];
+            a[3][2] = -rho_q[k];
+            for (i = 0; i < 4; ++i) {
+                for (j = 0; j < 4; ++j) {
+                    double sum = 0.0;
+                    for (l = 0; l < 4; ++l) sum += a[i][l] * a[l][j];
+                    a2[i][j] = sum;
+                }
+            }
+            for (i = 0; i < 4; ++i) {
+                for (j = 0; j < 4; ++j) {
+                    double sum = 0.0;
+                    for (l = 0; l < 4; ++l) sum += a[i][l] * a2[l][j];
+                    a3[i][j] = sum;
+                }
+            }
+            if (close || fabs(t1) * d * d < 1.0e-8 || fabs(t2) * d * d < 1.0e-8) {
+                stokes_taylor(d, f);
+            }
+            for (which = 0; which < 2; ++which) {
+                double c0, c1, c2, c3, even2, odd2;
+                double *w = outputs[which] + 16 * k;
+                if (close) {
+                    /* Divided differences of the series sum_m f_(2m) t^m
+                       (even part) and sum_m f_(2m+1) t^m (odd part). */
+                    double power2 = 1.0;
+                    int m;
+                    even2 = odd2 = c2 = c3 = 0.0;
+                    for (m = 0; m < STOKES_TAYLOR_TERMS / 2; ++m) {
+                        double difference = 0.0, power1 = 1.0;
+                        int r;
+                        /* sum_{r<m} t1^r t2^(m-1-r) */
+                        for (r = 0; r < m; ++r) {
+                            double term = power1;
+                            int e;
+                            for (e = 0; e < m - 1 - r; ++e) term *= t2;
+                            difference += term;
+                            power1 *= t1;
+                        }
+                        even2 += f[which][2 * m] * power2;
+                        odd2 += f[which][2 * m + 1] * power2;
+                        c2 += f[which][2 * m] * difference;
+                        c3 += f[which][2 * m + 1] * difference;
+                        power2 *= t2;
+                    }
+                } else {
+                    double even1, odd1;
+                    stokes_even_odd(t1, d, which, f[which], &even1, &odd1);
+                    stokes_even_odd(t2, d, which, f[which], &even2, &odd2);
+                    c2 = (even1 - even2) / (t1 - t2);
+                    c3 = (odd1 - odd2) / (t1 - t2);
+                }
+                c0 = even2 - t2 * c2;
+                c1 = odd2 - t2 * c3;
+                for (i = 0; i < 4; ++i) {
+                    for (j = 0; j < 4; ++j) {
+                        w[4 * i + j] = c1 * a[i][j] + c2 * a2[i][j] + c3 * a3[i][j] +
+                                       (i == j ? c0 : 0.0);
+                    }
+                }
+            }
+        }
+        Py_END_ALLOW_THREADS
+    }
+    Py_INCREF(Py_None);
+    result = Py_None;
+cleanup:
+    for (index = 0; index < 7; ++index) {
+        if (views[index].obj != NULL) PyBuffer_Release(&views[index]);
+    }
+    return result;
+}
+
 static PyMethodDef module_methods[] = {
     {"stark_manifold_bins", openwd_stark_manifold_bins, METH_VARARGS,
      PyDoc_STR("Deposit the existing Stark field-segment pattern on fine and coarse grids.")},
@@ -2980,6 +3220,8 @@ static PyMethodDef module_methods[] = {
      PyDoc_STR("accumulate_bound_free_nlte(sigma, population, density, lower, upper, exp, planck, absorption, emissivity) -> None")},
     {"emergent_flux", emergent_flux, METH_VARARGS,
      PyDoc_STR("emergent_flux(tau, source, mu, weight) -> list")},
+    {"stokes_cell_weights", stokes_cell_weights, METH_VARARGS,
+     PyDoc_STR("stokes_cell_weights(q, v, rho_q, rho_v, delta, decay, first) -> None")},
     {"piecewise_linear_lorentz_convolution",
      piecewise_linear_lorentz_convolution,
      METH_VARARGS,

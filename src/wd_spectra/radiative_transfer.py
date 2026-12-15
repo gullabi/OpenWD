@@ -434,12 +434,29 @@ def _stokes_propagation_matrices(eta_i, eta_q, eta_v, rho_q, rho_v, depth):
 
 
 def _exponential_integral_weights(matrix, delta):
-    """Return ``exp(-M d)``, ``int_0^d exp(-M u) du`` and ``int_0^d u exp(-M u) du``.
+    """Return ``exp(-M d)`` and ``int_0^d exp(-M u) du``.
 
-    Evaluated by eigendecomposition with cancellation-free series for
-    small ``lambda d`` (eigenvalues may be complex through dispersion).
+    ``M`` is the dimensionless matrix of :func:`_stokes_propagation_matrices`.
+    The compiled kernel evaluates both in closed form (``stokes_cell_weights``
+    in ``csrc/rt_core.c``).  The NumPy code uses an eigendecomposition with
+    cancellation-free series for small ``lambda d`` (eigenvalues may be
+    complex through dispersion).
     """
 
+    compiled = None if _rt is None else getattr(_rt, "stokes_cell_weights", None)
+    if compiled is not None:
+        decay = np.empty(matrix.shape)
+        first = np.empty(matrix.shape)
+        compiled(
+            np.ascontiguousarray(matrix[:, 0, 1]),
+            np.ascontiguousarray(matrix[:, 0, 3]),
+            np.ascontiguousarray(matrix[:, 2, 3]),
+            np.ascontiguousarray(matrix[:, 1, 2]),
+            np.ascontiguousarray(delta, dtype=np.float64),
+            decay,
+            first,
+        )
+        return decay, first
     eigenvalue, eigenvector = np.linalg.eig(matrix)
     inverse = np.linalg.inv(eigenvector)
     x = eigenvalue * delta[:, np.newaxis]
@@ -447,11 +464,6 @@ def _exponential_integral_weights(matrix, delta):
     safe = np.where(small, 1.0, x)
     decay = np.exp(-x)
     g1 = np.where(small, 1.0 - x / 2.0 + x**2 / 6.0 - x**3 / 24.0, -np.expm1(-safe) / safe)
-    g2 = np.where(
-        small,
-        0.5 - x / 3.0 + x**2 / 8.0 - x**3 / 30.0,
-        (-np.expm1(-safe) - safe * np.exp(-safe)) / safe**2,
-    )
     d = delta[:, np.newaxis]
 
     def rebuild(values):
@@ -459,7 +471,7 @@ def _exponential_integral_weights(matrix, delta):
             np.einsum("wij,wj,wjk->wik", eigenvector, values, inverse, optimize=True)
         )
 
-    return rebuild(decay), rebuild(d * g1), rebuild(d**2 * g2)
+    return rebuild(decay), rebuild(d * g1)
 
 
 def _delo_linear_stokes(mass, eta_i, eta_q, eta_v, rho_q, rho_v, source, mu, emission):
@@ -502,7 +514,7 @@ def _delo_linear_stokes(mass, eta_i, eta_q, eta_v, rho_q, rho_v, source, mu, emi
     for depth in range(n_depth - 2, -1, -1):
         delta = (tau[:, depth + 1] - tau[:, depth]) / mu
         midpoint = 0.5 * (matrices[depth] + matrices[depth + 1])
-        decay, first, _ = _exponential_integral_weights(midpoint, delta)
+        decay, first = _exponential_integral_weights(midpoint, delta)
         slope = (vectors[depth + 1] - vectors[depth]) / delta[:, np.newaxis]
         # Integrate M*S(u) with the same M that propagates I. Written around
         # equilibrium this also avoids subtracting nearly equal opaque-cell
@@ -512,7 +524,7 @@ def _delo_linear_stokes(mass, eta_i, eta_q, eta_v, rho_q, rho_v, source, mu, emi
             + np.einsum("wij,wj->wi", decay, stokes - vectors[depth + 1])
             + np.einsum("wij,wj->wi", first, slope)
         )
-    decay, _, _ = _exponential_integral_weights(matrices[0], tau[:, 0] / mu)
+    decay, _ = _exponential_integral_weights(matrices[0], tau[:, 0] / mu)
     stokes = vectors[0] + np.einsum(
         "wij,wj->wi", decay, stokes - vectors[0]
     )

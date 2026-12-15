@@ -704,3 +704,83 @@ def test_c_and_python_backends_agree():
         )
         actual = emergent_flux(optical_depth, source, n_angle=6, backend="c")
         np.testing.assert_allclose(actual, expected, rtol=3e-14, atol=0.0)
+
+
+def _stokes_matrix(q, v, rho_q, rho_v):
+    matrix = np.eye(4)
+    matrix[0, 1] = matrix[1, 0] = q
+    matrix[0, 3] = matrix[3, 0] = v
+    matrix[1, 2], matrix[2, 1] = rho_v, -rho_v
+    matrix[2, 3], matrix[3, 2] = rho_q, -rho_q
+    return matrix
+
+
+def _expm_cell_weights(matrix, delta):
+    from scipy.linalg import expm
+
+    block = np.zeros((8, 8))
+    block[:4, :4] = -matrix * delta
+    block[:4, 4:] = np.eye(4) * delta
+    exponential = expm(block)
+    return exponential[:4, :4], exponential[:4, 4:]
+
+
+def _cell_weight_cases():
+    rng = np.random.default_rng(23)
+    cases = []
+    for _ in range(400):
+        polarization = 0.999 * np.sqrt(rng.random())
+        angle = 2.0 * np.pi * rng.random()
+        rho = 10.0 ** rng.uniform(-6.0, 3.0) * rng.uniform(-1.0, 1.0, 2)
+        cases.append(
+            (
+                polarization * np.cos(angle),
+                polarization * np.sin(angle),
+                rho[0],
+                rho[1],
+                10.0 ** rng.uniform(-7.0, 2.0),
+            )
+        )
+    return cases
+
+
+# eta perpendicular to rho with |eta| = |rho|: A is nilpotent and M cannot be diagonalized.
+_NILPOTENT_CELL = (0.5, 0.0, 0.0, 0.5, 30.0)
+# Degenerate and extreme cells: no polarization, no dispersion, no dichroism, complete polarization,
+# Faraday rotation far above dichroism, a very thin and a very thick cell (exp(-M d) underflows, no overflow).
+_SPECIAL_CELLS = [
+    (0.0, 0.0, 0.0, 0.0, 1.0),
+    (0.3, 0.2, 0.0, 0.0, 1.0),
+    (0.0, 0.0, 2.0, -1.0, 1.0),
+    (1.0, 0.0, 0.0, 0.0, 50.0),
+    (0.6, 0.8, 0.0, 0.0, 7.0),
+    (3.0e-5, 0.0, -2.4e3, 0.0, 4.5),
+    (0.3, 0.1, 1.0e3, -2.0e3, 1.0e-3),
+    (0.2, 0.1, 0.3, 0.4, 1.0e-9),
+    (0.9, 0.1, 5.0, -3.0, 5.0e4),
+]
+
+
+@pytest.mark.parametrize("use_compiled", [True, False])
+def test_stokes_cell_weights_match_matrix_exponential(monkeypatch, use_compiled):
+    from wd_spectra import radiative_transfer as rt
+
+    if use_compiled:
+        if rt._rt is None or not hasattr(rt._rt, "stokes_cell_weights"):
+            pytest.skip("optional C extension is not built")
+        cases = _cell_weight_cases() + _SPECIAL_CELLS + [_NILPOTENT_CELL]
+    else:
+        monkeypatch.setattr(rt, "_rt", None)
+        # The eigendecomposition is only good to ~1e-6 on the nilpotent cell.
+        cases = _cell_weight_cases() + _SPECIAL_CELLS
+    matrices = np.array([_stokes_matrix(*case[:4]) for case in cases])
+    delta = np.array([case[4] for case in cases])
+    decay, first = rt._exponential_integral_weights(matrices, delta)
+    for index, (matrix, step) in enumerate(zip(matrices, delta)):
+        for actual, expected in zip(
+            (decay[index], first[index]), _expm_cell_weights(matrix, step)
+        ):
+            np.testing.assert_allclose(
+                actual, expected, rtol=0.0, atol=1.0e-9 * np.abs(expected).max()
+            )
+
