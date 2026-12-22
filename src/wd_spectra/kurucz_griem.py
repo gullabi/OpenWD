@@ -7,6 +7,8 @@ Moss/Jordan implementation. No empirical widths or strengths are fitted.
 See docs/models/DAH.md for the normalization and scope of the approximation.
 """
 
+import math
+
 import numpy as np
 from scipy.integrate import quad
 
@@ -73,6 +75,48 @@ def raw_profile(detuning_hz, temperature, electron_density, upper_level, rest_fr
     return profile
 
 
+def _scalar_raw_profile(temperature, electron_density, upper_level, rest_frequency):
+    """:func:`raw_profile` of one depth as a plain function of |detuning|, for quadrature.
+
+    Same formula and constants; an array call per quadrature node is ~50 times slower.
+    """
+    t, ne = temperature, electron_density
+    if not (math.isfinite(t) and math.isfinite(ne) and t > 0 and ne > 0
+            and math.isfinite(rest_frequency) and rest_frequency > 0):
+        raise ValueError("positive temperature, density and rest frequency required")
+    mm = upper_level**2
+    dbeta = 2.997925e18 / rest_frequency**2 / (1.25e-9 * ne**(2/3)) / stark_coefficient(upper_level)
+    hkt = PLANCK / (BOLTZMANN * t)
+    y2_scale = 3.14159**2 / 2 / .0265384 / 2.997925e10
+    exp, log, sqrt = math.exp, math.log, math.sqrt
+
+    def exint(x):
+        return -log(x) - .57516 + x * (.97996 - x * (.21654 - x * (
+            .033572 - x * (.0029222 - x * 1.05439e-4))))
+
+    def profile(delta):
+        beta = dbeta * delta
+        y1 = mm * delta * hkt / 2
+        y2 = y2_scale * delta**2 / ne
+        q = 1.5 + .5 * (y1**2 - 1.384) / (y1**2 + 1.384)
+        impact = 0.
+        if 0 < y1 <= 8 and y1 < y2:
+            impact = 1.438 * sqrt(y1 * (1 - 4/mm)) * (
+                .4 * exp(-y1) + exint(y1) - .5 * (exint(y2) if y2 <= 8 else 0.))
+        if beta > 20:
+            a = 2 * mm * 3.28805e15 / delta
+            correction = 6.28 * 1.48e-25 * a * ne * (
+                sqrt(a) * (1.3 * q + .30 * impact) - 3.9 * 3.28805e15 * hkt)
+            value = 1.5 / beta**2.5 * dbeta * (q * min(1 + correction, 1.25) + impact)
+        else:
+            value = 8 / (80 + beta**3) * dbeta * (q + impact)
+        if not 0 <= value < math.inf:
+            raise ValueError("Kurucz approximation left its positive finite profile domain")
+        return value
+
+    return profile
+
+
 def profile_area(temperature, electron_density, upper_level, rest_frequency):
     """Integrate the symmetric frequency-detuning profile, independent of mesh.
 
@@ -88,8 +132,9 @@ def profile_area(temperature, electron_density, upper_level, rest_frequency):
         a = upper_level**2 * PLANCK / (2 * BOLTZMANN * t)
         b = (3.14159**2 / 2 / .0265384 / 2.997925e10) / e
         cutoffs = np.array([a/b, 8/a, np.sqrt(8/b)]) / scale
+        profile = _scalar_raw_profile(t, e, upper_level, rest_frequency)
         def integrand(beta):
-            return float(raw_profile(beta * scale, t, e, upper_level, rest_frequency)) * scale
+            return profile(beta * scale) * scale
         core = quad(integrand, 0., 20., points=sorted(cutoffs[(cutoffs > 0) & (cutoffs < 20)]),
                     epsabs=2e-7, epsrel=2e-7, limit=150)[0]
         wing_points = sorted(1 / np.sqrt(cutoffs[cutoffs > 20]))

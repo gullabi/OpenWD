@@ -144,3 +144,15 @@ def test_kurucz_mesh_keeps_no_coincident_frequency_nodes():
         frequency_hilbert_dispersion(wave, profile)
     kept_profile = np.where(kept < 4850.0 * (1.0 + 2.0e-15), 1.0, 2.0)[:, None]
     assert np.all(np.isfinite(frequency_hilbert_dispersion(kept, kept_profile)))
+
+
+def test_scalar_profile_of_the_area_quadrature_equals_the_array_profile():
+    from wd_spectra.kurucz_griem import _scalar_raw_profile, raw_profile
+
+    detuning = np.geomspace(1e4, 3e15, 400)
+    for temperature, electron_density in ((5e3, 1e8), (1.7e4, 1e14), (6e4, 1e19)):
+        for level in (3, 7, 12):
+            rest = 3.28984e15 * (0.25 - 1.0 / level**2)
+            scalar = _scalar_raw_profile(temperature, electron_density, level, rest)
+            np.testing.assert_allclose([scalar(d) for d in detuning],
+                                       raw_profile(detuning, temperature, electron_density, level, rest), rtol=1e-13)
