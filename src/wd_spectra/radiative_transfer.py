@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Callable, Literal
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -64,11 +65,14 @@ def angular_quadrature(n_angle: int = 4) -> tuple[FloatArray, FloatArray]:
 
     if n_angle < 1:
         raise ValueError("n_angle must be positive")
-    nodes, weights = np.polynomial.legendre.leggauss(n_angle)
-    return (
-        np.ascontiguousarray(0.5 * (nodes + 1.0), dtype=np.float64),
-        np.ascontiguousarray(0.5 * weights, dtype=np.float64),
-    )
+    nodes, weights = _legendre_rule(int(n_angle))
+    return 0.5 * (nodes + 1.0), 0.5 * weights
+
+
+@lru_cache(maxsize=None)
+def _legendre_rule(order: int) -> tuple[FloatArray, FloatArray]:
+    # The structure solvers ask for the same rule once per wavelength chunk.
+    return np.polynomial.legendre.leggauss(order)
 
 
 def _validate_inputs(
