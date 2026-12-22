@@ -426,7 +426,7 @@ holtsmark_distribution(double beta, const struct HoltsmarkTable *table)
 }
 
 /*
- * Real part of the Faddeeva function w(x + i y) for y >= 0: Humlicek (1982,
+ * Faddeeva function w(x + i y) for y >= 0: Humlicek (1982,
  * JQSRT 27, 437) region algorithm W4, about 1e-4 relative accuracy.  Complex
  * arithmetic is written out explicitly so the kernel stays C89/MSVC
  * portable.  Mirrors wd_spectra.metals._humlicek_w4.
@@ -453,26 +453,26 @@ static openwd_complex cx_poly(const double *c, int n, openwd_complex t) {
     return r;
 }
 
-static double
-humlicek_w4_real(double x, double y)
+static openwd_complex
+humlicek_w4(double x, double y)
 {
     const openwd_complex t = cx(y, -x);
     const double s = fabs(x) + y;
     if (s >= 15.0) {
         return cx_div(cx_scale(t, 0.5641896),
-                      cx_add(cx(0.5, 0.0), cx_mul(t, t))).re;
+                      cx_add(cx(0.5, 0.0), cx_mul(t, t)));
     }
     if (s >= 5.5) {
         const openwd_complex u = cx_mul(t, t);
         return cx_div(cx_mul(t, cx_add(cx(1.410474, 0.0), cx_scale(u, 0.5641896))),
-                      cx_add(cx(0.75, 0.0), cx_mul(u, cx_add(cx(3.0, 0.0), u)))).re;
+                      cx_add(cx(0.75, 0.0), cx_mul(u, cx_add(cx(3.0, 0.0), u))));
     }
     if (y >= 0.195 * fabs(x) - 0.176) {
         static const double numerator[5] = {
             16.4955, 20.20933, 11.96482, 3.778987, 0.5642236};
         static const double denominator[6] = {
             16.4955, 38.82363, 39.27121, 21.69274, 6.699398, 1.0};
-        return cx_div(cx_poly(numerator, 5, t), cx_poly(denominator, 6, t)).re;
+        return cx_div(cx_poly(numerator, 5, t), cx_poly(denominator, 6, t));
     }
     {
         /* Polynomials in u = t^2 with the published alternating signs. */
@@ -487,8 +487,14 @@ humlicek_w4_real(double x, double y)
         const openwd_complex exponential = cx(magnitude * cos(u.im), magnitude * sin(u.im));
         const openwd_complex rational = cx_div(
             cx_mul(t, cx_poly(numerator, 7, u)), cx_poly(denominator, 8, u));
-        return exponential.re - rational.re;
+        return cx(exponential.re - rational.re, exponential.im - rational.im);
     }
+}
+
+static double
+humlicek_w4_real(double x, double y)
+{
+    return humlicek_w4(x, y).re;
 }
 
 /* Reuse W4 from the manifold translation unit without changing the static
@@ -3276,7 +3282,7 @@ get_double_arrays(PyObject **objects, Py_buffer *views, int count, int n_writabl
         if (PyObject_GetBuffer(objects[index], &views[index], flags) < 0) return -1;
         if (!is_double_buffer(&views[index]) || !PyBuffer_IsContiguous(&views[index], 'C') ||
             views[index].ndim != rank[index]) {
-            PyErr_SetString(PyExc_ValueError, "Feautrier arrays must be C-contiguous float64 of the documented rank");
+            PyErr_SetString(PyExc_ValueError, "arrays must be C-contiguous float64 of the documented rank");
             return -1;
         }
     }
@@ -3544,6 +3550,42 @@ cleanup:
     return result;
 }
 
+/* out[k] = w(x[k] + i y[k]) as (real, imaginary) pairs, humlicek_w4 above. */
+static PyObject *
+humlicek_w4_array(PyObject *self, PyObject *args)
+{
+    static const int rank[3] = {1, 1, 2};
+    PyObject *objects[3], *result = NULL;
+    Py_buffer views[3] = {{0}};
+    int index;
+    (void)self;
+    if (!PyArg_ParseTuple(args, "OOO:humlicek_w4", &objects[0], &objects[1], &objects[2])) return NULL;
+    if (get_double_arrays(objects, views, 3, 1, rank) < 0) goto cleanup;
+    if (views[1].shape[0] != views[0].shape[0] || views[2].shape[0] != views[0].shape[0] ||
+        views[2].shape[1] != 2) {
+        PyErr_SetString(PyExc_ValueError, "humlicek_w4 needs x and y of one length n and an (n, 2) output");
+        goto cleanup;
+    }
+    {
+        const double *x = views[0].buf, *y = views[1].buf;
+        double *out = views[2].buf;
+        const Py_ssize_t count = views[0].shape[0];
+        Py_ssize_t k;
+        Py_BEGIN_ALLOW_THREADS
+        for (k = 0; k < count; ++k) {
+            const openwd_complex w = humlicek_w4(x[k], y[k]);
+            out[2 * k] = w.re;
+            out[2 * k + 1] = w.im;
+        }
+        Py_END_ALLOW_THREADS
+    }
+    Py_INCREF(Py_None);
+    result = Py_None;
+cleanup:
+    for (index = 0; index < 3; ++index) if (views[index].obj != NULL) PyBuffer_Release(&views[index]);
+    return result;
+}
+
 /*
  * output[row[j], k] += scale[k] * ((1 - weight[j]) values[index[j], k] + weight[j] values[index[j] + 1, k])
  * for every j and depth k: linear sampling of a (mesh, depth) profile added to a (wavelength, depth) opacity.
@@ -3619,6 +3661,8 @@ static PyMethodDef module_methods[] = {
      PyDoc_STR("emergent_flux(tau, source, mu, weight) -> list")},
     {"add_interpolated_rows", add_interpolated_rows, METH_VARARGS,
      PyDoc_STR("add_interpolated_rows(values, row, index, weight, scale, output) -> None")},
+    {"humlicek_w4", humlicek_w4_array, METH_VARARGS,
+     PyDoc_STR("humlicek_w4(x, y, out) -> None; Faddeeva function as (real, imaginary) pairs")},
     {"feautrier_eliminate", feautrier_eliminate, METH_VARARGS,
      PyDoc_STR("feautrier_eliminate(q, a, c, g, p) -> bool; fills g and p, False if singular")},
     {"feautrier_solve", feautrier_solve, METH_VARARGS,

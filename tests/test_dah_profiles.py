@@ -176,3 +176,18 @@ def test_compiled_translated_profile_is_bit_identical(monkeypatch):
             magnetic._add_translated_profile(output, scale, template, wavelength, shift)
         results.append(output)
     np.testing.assert_array_equal(*results)
+
+
+def test_compiled_humlicek_equals_the_numpy_one(monkeypatch):
+    from wd_spectra import _faddeeva as module
+
+    if getattr(module._rt, "humlicek_w4", None) is None:
+        pytest.skip("the C extension is not built")
+    x = np.concatenate([-np.geomspace(1e8, 1e-8, 300), [0.0], np.geomspace(1e-8, 1e8, 300)])[:, None]
+    y = np.concatenate([[0.0], np.geomspace(1e-10, 1e4, 40)])[None, :]
+    x, y = np.broadcast_arrays(x, y)
+    compiled = module.humlicek_w4(x, y)
+    monkeypatch.setattr(module, "_rt", None)
+    reference = module.humlicek_w4(x, y)
+    np.testing.assert_allclose(compiled.imag, reference.imag, rtol=1e-11)
+    np.testing.assert_allclose(compiled.real, reference.real, rtol=1e-11, atol=1e-15)
