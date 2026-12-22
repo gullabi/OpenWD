@@ -252,6 +252,20 @@ def cancellation_safe_response(
         raise ValueError("wavelengths must match, be positive, and strictly increase")
     weights = np.diff(wave, prepend=wave[0], append=wave[-1])
     weights = 0.5 * (weights[:-1] + weights[1:])
+
+    def deliver(start, stop, local_mean):
+        if return_auxiliary_response:
+            mean_response[start:stop] = local_mean
+            sr = fraction[start:stop, :, None] * local_mean
+            sr[:, np.arange(nd), np.arange(nd)] += np.asarray(direct_source_derivative)[
+                start:stop
+            ]
+            source_response[start:stop] = sr
+        if mean_response_consumer is not None:
+            local_mean.flags.writeable = False
+            mean_response_consumer(start, stop, local_mean)
+
+    compiled = getattr(_rt, "feautrier_tangent", None)
     for start in range(0, nw, wavelength_chunk_size):
         stop = min(nw, start + wavelength_chunk_size)
         nc = stop - start
@@ -263,6 +277,19 @@ def cancellation_safe_response(
         rhs[:, 1:] = source[start:stop, :, None]
         _, jumps = scalar.solve(rhs)
         coupled = _DifferenceFactors(local_tau, fraction[start:stop], n_angle)
+        if compiled is not None:
+            local_mean = np.empty((nc, nd, nd))
+            if not compiled(
+                *(np.ascontiguousarray(x, dtype=float) for x in (
+                    coupled.h, coupled.a, coupled.c, coupled.g, coupled.p, jumps,
+                    mass_opacity_derivative[start:stop], direct_source_derivative[start:stop],
+                    planck_derivative[start:stop, -1], weights[start:stop], mass,
+                    coupled.mu, coupled.weight,
+                )), local_mean, integrated,
+            ):
+                raise np.linalg.LinAlgError("Singular matrix")
+            deliver(start, stop, local_mean)
+            continue
         dh = np.zeros((nc, nd, nd))
         dk = np.asarray(mass_opacity_derivative)[start:stop]
         dh[:, 0, 0] = mass[0] * dk[:, 0]
@@ -294,16 +321,7 @@ def cancellation_safe_response(
         )
         response, jump_response = coupled.solve(tangent_rhs)
         local_mean = np.einsum("wdrk,r->wdk", response[:, 1:], coupled.weight)
-        if return_auxiliary_response:
-            mean_response[start:stop] = local_mean
-            sr = fraction[start:stop, :, None] * local_mean
-            sr[:, np.arange(nd), np.arange(nd)] += np.asarray(direct_source_derivative)[
-                start:stop
-            ]
-            source_response[start:stop] = sr
-        if mean_response_consumer is not None:
-            local_mean.flags.writeable = False
-            mean_response_consumer(start, stop, local_mean)
+        deliver(start, stop, local_mean)
         local_flux = np.einsum(
             "wdrk,r->wdk",
             jump_response / h[:, :, None, None]

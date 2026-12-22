@@ -205,3 +205,32 @@ def test_compiled_elimination_equals_the_numpy_one(monkeypatch):
     reference = module._DifferenceFactors(tau, fraction, 3).solve(rhs)
     for new, old in zip(compiled, reference):
         np.testing.assert_allclose(new, old, rtol=1e-10, atol=1e-13)
+
+
+def test_compiled_tangent_equals_the_numpy_one(monkeypatch):
+    from wd_spectra import _stable_feautrier as module
+
+    if getattr(module._rt, "feautrier_tangent", None) is None:
+        pytest.skip("the C extension is not built")
+    rng = np.random.default_rng(4)
+    nw, nd = 5, 14
+    mass = np.geomspace(1e-7, 10.0, nd)
+    opacity = 10.0 ** rng.uniform(-2, 2, (nw, nd))
+    tau = optical_depth_from_mass_opacity(mass, opacity)
+    fraction = rng.uniform(0.0, 0.999, (nw, nd))
+    planck = np.cumsum(rng.uniform(0.1, 1.0, (nw, nd)), axis=1)
+    source, _ = module.cancellation_safe_field(
+        tau, planck, (1 - fraction) * opacity, fraction * opacity, n_angle=3
+    )
+    slopes = rng.normal(size=(3, nw, nd))
+    arguments = (
+        tau, np.linspace(1000.0, 9000.0, nw), source, slopes[0], slopes[1],
+        fraction, mass, opacity * slopes[2],
+    )
+    names = ("n_angle", "wavelength_chunk_size", "return_auxiliary_response")
+    options = dict(zip(names, (3, 2, True)))
+    compiled = module.cancellation_safe_response(*arguments, **options)
+    monkeypatch.setattr(module, "_rt", None)
+    reference = module.cancellation_safe_response(*arguments, **options)
+    for new, old in zip(compiled, reference):
+        np.testing.assert_allclose(new, old, rtol=1e-9, atol=1e-11 * np.max(np.abs(old)))

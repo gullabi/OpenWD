@@ -3416,6 +3416,135 @@ cleanup:
 }
 
 /*
+ * Tangent of the coupled difference-form Feautrier field with respect to each
+ * depth's ln T on fixed column-mass nodes: cancellation_safe_response in
+ * wd_spectra._stable_feautrier, which documents and also implements (NumPy)
+ * the same equations. A state variable k moves only the optical steps k and
+ * k + 1, so right-hand-side row i holds columns k <= i, and the forward
+ * elimination keeps that shape.
+ * Inputs: h (w, d), a and c (w, d+1, r), g and p (w, d+1, r, r), jumps
+ * (w, d, r), dk and direct (w, d), bottom (w), wavelength weight (w), mass (d),
+ * mu and angular weight (r). Outputs: mean (w, d, d) and flux (d, d), added to.
+ */
+static PyObject *
+feautrier_tangent(PyObject *self, PyObject *args)
+{
+    enum { H, A, C, G, P, JUMPS, DK, DIRECT, BOTTOM, WAVE, MASS, MU, WEIGHT, MEAN, FLUX, COUNT };
+    static const int rank[COUNT] = {2, 3, 3, 4, 4, 3, 2, 2, 1, 1, 1, 1, 1, 3, 2};
+    PyObject *objects[COUNT], *result = NULL;
+    Py_buffer views[COUNT] = {{0}};
+    double *work = NULL;
+    int *pivot = NULL, index, singular = 0;
+    (void)self;
+    if (!PyArg_ParseTuple(args, "OOOOOOOOOOOOOOO:feautrier_tangent", &objects[0], &objects[1], &objects[2],
+                          &objects[3], &objects[4], &objects[5], &objects[6], &objects[7], &objects[8],
+                          &objects[9], &objects[10], &objects[11], &objects[12], &objects[13], &objects[14]))
+        return NULL;
+    if (get_double_arrays(objects, views, COUNT, 2, rank) < 0) goto cleanup;
+    {
+        const Py_ssize_t nw = views[H].shape[0], nd = views[H].shape[1], nr = views[MU].shape[0];
+        const Py_ssize_t block = nr * nr, width = nr * nd;
+        const double *mass = views[MASS].buf, *mu = views[MU].buf, *weight = views[WEIGHT].buf;
+        const Py_ssize_t expected[COUNT][4] = {
+            {nw, nd}, {nw, nd + 1, nr}, {nw, nd + 1, nr}, {nw, nd + 1, nr, nr}, {nw, nd + 1, nr, nr},
+            {nw, nd, nr}, {nw, nd}, {nw, nd}, {nw}, {nw}, {nd}, {nr}, {nr}, {nw, nd, nd}, {nd, nd}};
+        const double four_pi = 4.0 * 3.14159265358979323846;
+        double *lu, *rhs, *next, *step;
+        Py_ssize_t w, i, k, r, s;
+        for (index = 0; index < COUNT; ++index)
+            for (i = 0; i < rank[index]; ++i)
+                if (views[index].shape[i] != expected[index][i]) {
+                    PyErr_SetString(PyExc_ValueError, "feautrier_tangent array shapes do not match");
+                    goto cleanup;
+                }
+        work = malloc((size_t)((nd + 1) * (block + width) + 2 * width + 1) * sizeof(double));
+        pivot = malloc((size_t)((nd + 1) * nr + 1) * sizeof(int));
+        if (work == NULL || pivot == NULL) { PyErr_NoMemory(); goto cleanup; }
+        lu = work; rhs = lu + (nd + 1) * block; next = rhs + (nd + 1) * width; step = next + width;
+        Py_BEGIN_ALLOW_THREADS
+        for (w = 0; w < nw; ++w) {
+            const double *h = (double *)views[H].buf + w * nd, *a = (double *)views[A].buf + w * (nd + 1) * nr;
+            const double *c = (double *)views[C].buf + w * (nd + 1) * nr;
+            const double *g = (double *)views[G].buf + w * (nd + 1) * block;
+            const double *jumps = (double *)views[JUMPS].buf + w * nd * nr, *dk = (double *)views[DK].buf + w * nd;
+            const double *direct = (double *)views[DIRECT].buf + w * nd;
+            const double wave = ((double *)views[WAVE].buf)[w];
+            double *mean = (double *)views[MEAN].buf + w * nd * nd, *flux = views[FLUX].buf;
+            /* derivative of optical step i with respect to depths i - 1 (lower) and i (upper) */
+#define LOWER(i) ((i) > 0 ? 0.5 * (mass[i] - mass[(i) - 1]) * dk[(i) - 1] : 0.0)
+#define UPPER(i) ((i) > 0 ? 0.5 * (mass[i] - mass[(i) - 1]) * dk[i] : mass[0] * dk[0])
+            memcpy(lu, (double *)views[P].buf + w * (nd + 1) * block, (size_t)((nd + 1) * block) * sizeof(double));
+            for (i = 0; i <= nd; ++i)
+                if (small_lu(lu + i * block, pivot + i * nr, nr) < 0) { singular = 1; break; }
+            if (singular) break;
+            memset(rhs, 0, (size_t)((nd + 1) * width) * sizeof(double));
+            for (r = 0; r < nr; ++r) {
+                rhs[r * nd] = -mu[r] * UPPER(0) / (h[0] * h[0]) * jumps[r];
+                rhs[nd * width + r * nd + nd - 1] = ((double *)views[BOTTOM].buf)[w];
+            }
+            for (i = 0; i < nd - 1; ++i) {
+                /* columns i - 1, i, i + 1 of steps i and i + 1 */
+                const double above[3] = {LOWER(i), UPPER(i), 0.0}, below[3] = {0.0, LOWER(i + 1), UPPER(i + 1)};
+                double *row = rhs + (i + 1) * width;
+                for (s = i > 0 ? 0 : 1; s < 3; ++s) {
+                    const double summed = (above[s] + below[s]) / (h[i] + h[i + 1]);
+                    for (r = 0; r < nr; ++r)
+                        row[r * nd + i - 1 + s] +=
+                            a[(i + 1) * nr + r] * (above[s] / h[i] + summed) * jumps[i * nr + r] -
+                            c[(i + 1) * nr + r] * (below[s] / h[i + 1] + summed) * jumps[(i + 1) * nr + r];
+                }
+                for (r = 0; r < nr; ++r) row[r * nd + i] += direct[i];
+            }
+            for (i = 1; i <= nd; ++i) {
+                /* row i - 1 holds columns 0 ... i - 1: solve on that compact block */
+                for (r = 0; r < nr; ++r)
+                    memcpy(step + r * i, rhs + (i - 1) * width + r * nd, (size_t)i * sizeof(double));
+                small_lu_solve(lu + (i - 1) * block, pivot + (i - 1) * nr, nr, step, i);
+                for (r = 0; r < nr; ++r) {
+                    double *target = rhs + i * width + r * nd;
+                    const double factor = a[i * nr + r];
+                    for (k = 0; k < i; ++k) target[k] += factor * step[r * i + k];
+                }
+            }
+            memcpy(next, rhs + nd * width, (size_t)width * sizeof(double));
+            small_lu_solve(lu + nd * block, pivot + nd * nr, nr, next, nd);
+            for (i = nd - 1; i >= 0; --i) {
+                double *mean_row = mean + i * nd, *flux_row = flux + i * nd;
+                memset(mean_row, 0, (size_t)nd * sizeof(double));
+                for (r = 0; r < nr; ++r)
+                    for (k = 0; k < nd; ++k) mean_row[k] += weight[r] * next[r * nd + k];
+                memset(step, 0, (size_t)width * sizeof(double));
+                for (r = 0; r < nr; ++r) {
+                    for (s = 0; s < nr; ++s) {
+                        const double factor = g[i * block + r * nr + s];
+                        for (k = 0; k < nd; ++k) step[r * nd + k] += factor * next[s * nd + k];
+                    }
+                    for (k = 0; k < nd; ++k) step[r * nd + k] -= rhs[i * width + r * nd + k];
+                }
+                small_lu_solve(lu + i * block, pivot + i * nr, nr, step, nd);
+                for (k = 0; k < width; ++k) next[k] -= step[k];
+                for (r = 0; r < nr; ++r) {
+                    const double factor = wave * four_pi * weight[r] * mu[r] * mu[r];
+                    const double moving = factor * jumps[i * nr + r] / (h[i] * h[i]);
+                    for (k = 0; k < nd; ++k) flux_row[k] += factor / h[i] * step[r * nd + k];
+                    if (i > 0) flux_row[i - 1] -= moving * LOWER(i);
+                    flux_row[i] -= moving * UPPER(i);
+                }
+            }
+#undef LOWER
+#undef UPPER
+        }
+        Py_END_ALLOW_THREADS
+    }
+    result = PyBool_FromLong(!singular);
+cleanup:
+    free(work);
+    free(pivot);
+    for (index = 0; index < COUNT; ++index) if (views[index].obj != NULL) PyBuffer_Release(&views[index]);
+    return result;
+}
+
+/*
  * output[row[j], k] += scale[k] * ((1 - weight[j]) values[index[j], k] + weight[j] values[index[j] + 1, k])
  * for every j and depth k: linear sampling of a (mesh, depth) profile added to a (wavelength, depth) opacity.
  */
@@ -3494,6 +3623,8 @@ static PyMethodDef module_methods[] = {
      PyDoc_STR("feautrier_eliminate(q, a, c, g, p) -> bool; fills g and p, False if singular")},
     {"feautrier_solve", feautrier_solve, METH_VARARGS,
      PyDoc_STR("feautrier_solve(a, g, p, rhs, u, jump) -> bool; overwrites rhs, fills u and jump, False if singular")},
+    {"feautrier_tangent", feautrier_tangent, METH_VARARGS,
+     PyDoc_STR("feautrier_tangent(h, a, c, g, p, jumps, dk, direct, bottom, wave_weight, mass, mu, weight, mean, flux) -> bool")},
     {"stokes_cell_weights", stokes_cell_weights, METH_VARARGS,
      PyDoc_STR("stokes_cell_weights(q, v, rho_q, rho_v, delta, decay, first) -> None")},
     {"piecewise_linear_lorentz_convolution",
