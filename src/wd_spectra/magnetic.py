@@ -59,6 +59,11 @@ from .molecules import H2H2CollisionInducedAbsorptionTable
 from .opacity import BALMER_LINES
 from .spectrum import Spectrum, StokesSpectrum
 
+try:
+    from . import _rt
+except ImportError:  # pragma: no cover - optional C extension
+    _rt = None
+
 
 FloatArray = NDArray[np.float64]
 
@@ -431,6 +436,31 @@ def _translated_profile(
     return result
 
 
+def _add_translated_profile(
+    output: FloatArray, scale: FloatArray, template: BalmerLineTemplate, wavelength: FloatArray,
+    frequency_shift_hz: float,
+) -> None:
+    """``output += scale * _translated_profile(...)`` with a ``(1, depth)`` scale, compiled where possible."""
+
+    compiled = getattr(_rt, "add_interpolated_rows", None)
+    if compiled is None:
+        output += scale * _translated_profile(template, wavelength, frequency_shift_hz)
+        return
+    frequency = LIGHT_SPEED / (wavelength * 1.0e-8) - frequency_shift_hz
+    valid = np.flatnonzero(frequency > 0.0)
+    source = LIGHT_SPEED / frequency[valid] / 1.0e-8
+    mesh = template.wavelength_angstrom
+    inside = (source >= mesh[0]) & (source <= mesh[-1])
+    position = source[inside]
+    index = np.clip(np.searchsorted(mesh, position) - 1, 0, mesh.size - 2)
+    compiled(
+        np.ascontiguousarray(template.mass_absorption_coefficient, dtype=np.float64),
+        valid[inside].astype(np.int64), index.astype(np.int64),
+        (position - mesh[index]) / (mesh[index + 1] - mesh[index]),
+        np.ascontiguousarray(np.broadcast_to(scale, (1, output.shape[1]))[0], dtype=np.float64), output,
+    )
+
+
 # Motional Stark kernel. An atom moving with v_perp across B sees the electric
 # field F = v_perp B / c (Pavlov & Meszaros 1993, ApJ 416, 752, Eq. 2.12b). A
 # nondegenerate level shifts by -alpha_perp F^2 / 2, so a thermal v_perp gives
@@ -628,7 +658,7 @@ def weak_field_balmer_manifolds(
             correction = _stimulated_emission_ratio(
                 atmosphere.temperature, rest_frequency, rest_frequency + q * shift
             )[np.newaxis, :]
-            opacity[q] += correction * _translated_profile(template, wavelength, q * shift)
+            _add_translated_profile(opacity[q], correction, template, wavelength, q * shift)
             if dispersion:
                 phase[q] += correction * _translated_profile(template, wavelength, q * shift, template.dispersion)
     result = PolarizedOpacity(opacity[-1], opacity[0], opacity[1])
@@ -802,7 +832,7 @@ def h2db_balmer_manifolds(
                     )
                     translation = 0.0
                 component_weight = weight * fraction
-                manifolds[q] += component_weight * _translated_profile(kernel, wavelength, translation)
+                _add_translated_profile(manifolds[q], component_weight, kernel, wavelength, translation)
                 if dispersion:
                     phases[q] += component_weight * _translated_profile(
                         kernel, wavelength, translation, kernel.dispersion,
@@ -1018,7 +1048,7 @@ def h2db_paschen_brackett_manifolds(
                     )[np.newaxis, :]
                     q = int(np.sign(transition.delta_m))
                     shift = frequency - rest_frequency
-                    manifolds[q] += weight * _translated_profile(template, wavelength, shift)
+                    _add_translated_profile(manifolds[q], weight, template, wavelength, shift)
                     if dispersion:
                         phases[q] += weight * _translated_profile(
                             template, wavelength, shift, template.dispersion,
@@ -1111,7 +1141,7 @@ def lyman_manifolds(
             )[np.newaxis, :]
             q = int(np.sign(transition.delta_m))
             shift = frequency - rest_frequency
-            manifolds[q] += weight * _translated_profile(template, wavelength, shift)
+            _add_translated_profile(manifolds[q], weight, template, wavelength, shift)
             if dispersion:
                 phases[q] += weight * _translated_profile(
                     template, wavelength, shift, template.dispersion, dispersion_center_hz=rest_frequency)

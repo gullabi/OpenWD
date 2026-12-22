@@ -3415,6 +3415,64 @@ cleanup:
     return result;
 }
 
+/*
+ * output[row[j], k] += scale[k] * ((1 - weight[j]) values[index[j], k] + weight[j] values[index[j] + 1, k])
+ * for every j and depth k: linear sampling of a (mesh, depth) profile added to a (wavelength, depth) opacity.
+ */
+static PyObject *
+add_interpolated_rows(PyObject *self, PyObject *args)
+{
+    PyObject *objects[6], *result = NULL;
+    Py_buffer views[6] = {{0}};
+    int index;
+    (void)self;
+    if (!PyArg_ParseTuple(args, "OOOOOO:add_interpolated_rows", &objects[0], &objects[1], &objects[2],
+                          &objects[3], &objects[4], &objects[5])) return NULL;
+    /* values, weight, scale, output are float64; row and index are int64 */
+    for (index = 0; index < 6; ++index) {
+        const int integer = index == 1 || index == 2;
+        if (PyObject_GetBuffer(objects[index], &views[index], PyBUF_FORMAT | PyBUF_ND | PyBUF_STRIDES |
+                               (index == 5 ? PyBUF_WRITABLE : 0)) < 0) goto cleanup;
+        if (!PyBuffer_IsContiguous(&views[index], 'C') ||
+            views[index].ndim != (index == 0 || index == 5 ? 2 : 1) ||
+            (integer ? views[index].itemsize != 8 || strchr("lq", views[index].format[0]) == NULL
+                     : !is_double_buffer(&views[index]))) {
+            PyErr_SetString(PyExc_ValueError, "add_interpolated_rows needs C-contiguous float64 and int64 arrays");
+            goto cleanup;
+        }
+    }
+    {
+        const Py_ssize_t count = views[1].shape[0], nd = views[0].shape[1];
+        const double *values = views[0].buf, *weight = views[3].buf, *scale = views[4].buf;
+        const long long *row = views[1].buf, *at = views[2].buf;
+        double *output = views[5].buf;
+        Py_ssize_t j, k;
+        if (views[2].shape[0] != count || views[3].shape[0] != count || views[4].shape[0] != nd ||
+            views[5].shape[1] != nd) {
+            PyErr_SetString(PyExc_ValueError, "add_interpolated_rows array shapes do not match");
+            goto cleanup;
+        }
+        for (j = 0; j < count; ++j)
+            if (row[j] < 0 || row[j] >= views[5].shape[0] || at[j] < 0 || at[j] + 1 >= views[0].shape[0]) {
+                PyErr_SetString(PyExc_IndexError, "add_interpolated_rows index out of range");
+                goto cleanup;
+            }
+        Py_BEGIN_ALLOW_THREADS
+        for (j = 0; j < count; ++j) {
+            const double *lower = values + at[j] * nd, *upper = lower + nd;
+            double *restrict target = output + row[j] * nd;
+            const double w = weight[j], v = 1.0 - w;
+            for (k = 0; k < nd; ++k) target[k] += scale[k] * (v * lower[k] + w * upper[k]);
+        }
+        Py_END_ALLOW_THREADS
+    }
+    Py_INCREF(Py_None);
+    result = Py_None;
+cleanup:
+    for (index = 0; index < 6; ++index) if (views[index].obj != NULL) PyBuffer_Release(&views[index]);
+    return result;
+}
+
 static PyMethodDef module_methods[] = {
     {"stark_manifold_bins", openwd_stark_manifold_bins, METH_VARARGS,
      PyDoc_STR("Deposit the existing Stark field-segment pattern on fine and coarse grids.")},
@@ -3430,6 +3488,8 @@ static PyMethodDef module_methods[] = {
      PyDoc_STR("accumulate_bound_free_nlte(sigma, population, density, lower, upper, exp, planck, absorption, emissivity) -> None")},
     {"emergent_flux", emergent_flux, METH_VARARGS,
      PyDoc_STR("emergent_flux(tau, source, mu, weight) -> list")},
+    {"add_interpolated_rows", add_interpolated_rows, METH_VARARGS,
+     PyDoc_STR("add_interpolated_rows(values, row, index, weight, scale, output) -> None")},
     {"feautrier_eliminate", feautrier_eliminate, METH_VARARGS,
      PyDoc_STR("feautrier_eliminate(q, a, c, g, p) -> bool; fills g and p, False if singular")},
     {"feautrier_solve", feautrier_solve, METH_VARARGS,

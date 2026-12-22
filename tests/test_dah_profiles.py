@@ -156,3 +156,23 @@ def test_scalar_profile_of_the_area_quadrature_equals_the_array_profile():
             scalar = _scalar_raw_profile(temperature, electron_density, level, rest)
             np.testing.assert_allclose([scalar(d) for d in detuning],
                                        raw_profile(detuning, temperature, electron_density, level, rest), rtol=1e-13)
+
+
+def test_compiled_translated_profile_is_bit_identical(monkeypatch):
+    from wd_spectra import magnetic
+
+    if getattr(magnetic._rt, "add_interpolated_rows", None) is None:
+        pytest.skip("the C extension is not built")
+    rng = np.random.default_rng(5)
+    mesh = np.sort(rng.uniform(1_000.0, 9_000.0, 500))
+    template = magnetic.BalmerLineTemplate(mesh, rng.uniform(0.0, 1.0, (500, 7)), None)
+    wavelength = np.geomspace(300.0, 90_000.0, 2_001)
+    scale = rng.uniform(0.0, 3.0, (1, 7))
+    results = []
+    for rt in (magnetic._rt, None):
+        monkeypatch.setattr(magnetic, "_rt", rt)
+        output = np.ones((wavelength.size, 7))
+        for shift in (0.0, 2.0e14, -3.0e14):
+            magnetic._add_translated_profile(output, scale, template, wavelength, shift)
+        results.append(output)
+    np.testing.assert_array_equal(*results)
