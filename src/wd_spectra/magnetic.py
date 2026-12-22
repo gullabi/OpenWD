@@ -70,7 +70,7 @@ LINEAR_ZEEMAN_FREQUENCY_HZ_PER_GAUSS = (
 # the upper Balmer levels, and the H2db atom is used.
 WEAK_FIELD_MAXIMUM_MEGAGAUSS = 1.0
 MAXIMUM_H2DB_BALMER_UPPER_LEVEL = 12
-DAH_WAVELENGTH_RANGE_ANGSTROM = (3_400.0, 8_000.0)
+DAH_WAVELENGTH_RANGE_ANGSTROM = (1_000.0, 10_500.0)
 # Magneto-optical profiles are nonlocal in frequency; line manifolds are built
 # on this range and continuum manifolds on the wider one before transforming.
 _CONTINUUM_DISPERSION_RANGE_ANGSTROM = (100.0, 500_000.0)
@@ -1030,6 +1030,97 @@ def h2db_paschen_brackett_manifolds(
     return result
 
 
+def _lyman_templates(atmosphere: Atmosphere, dispersion: bool) -> dict[int, BalmerLineTemplate]:
+    """Zero-field Lyman line opacities (Tremblay-Bergeron Stark, no neutral or molecular wings) on own meshes."""
+
+    from .opacity import LYMAN_LINES, lyman_mass_absorption_coefficient
+
+    templates = {}
+    for line in LYMAN_LINES[:3]:
+        center = line.wavelength_vacuum_angstrom
+        mesh = np.unique(np.concatenate((
+            center + np.arange(-6.0, 6.0001, 0.01),
+            center - np.geomspace(6.0, 0.6 * center, 300),
+            center + np.geomspace(6.0, 4.0 * center, 400),
+        )))
+        opacity = lyman_mass_absorption_coefficient(atmosphere, mesh, lines=(line,))
+        templates[line.upper_level] = BalmerLineTemplate(
+            mesh, opacity, frequency_hilbert_dispersion(mesh, opacity) if dispersion else None)
+    return templates
+
+
+def lyman_manifolds(
+    atmosphere: Atmosphere,
+    wavelength_angstrom: ArrayLike,
+    field_strength_megagauss: float,
+    transitions: dict[tuple[int, int], tuple[H2dbTransition, ...]],
+    *,
+    local: Atmosphere | None = None,
+    templates: dict[int, BalmerLineTemplate] | None = None,
+    dispersion: bool = False,
+    finite_nuclear_mass: bool = False,
+) -> PolarizedOpacity | tuple[PolarizedOpacity, PolarizedOpacity]:
+    """Return the manifolds of the Lyman components 1s0 -> n = 2..4.
+
+    As the Paschen/Brackett route: component j of line n adds
+    ``E_j d_j / f_1n * stim(nu_j)/stim(nu_0) * phi_1n(nu - nu_j + nu_0)`` to
+    manifold sign(Delta m), with E_j d_j the Delta-m-resolved oscillator
+    strength (H2db energy, tools/build_lyman_table.py strength) and phi_1n the
+    zero-field Stark line opacity of ``atmosphere``. The only populated lower
+    state is spin-down 1s0. Zero-field quasi-molecular Lyman satellites and
+    the neutral wing are omitted: they are not known in a field. The
+    zero-field Stark kernel includes the linear Stark effect of the l-
+    degenerate atom, so its wings are probably too broad where the field
+    lifts that degeneracy.
+    """
+
+    from .magnetic_atomic import _RYDBERG_ENERGY_ERG, H2DB_REFERENCE_FIELD_MEGAGAUSS
+    from .opacity import LYMAN_LINES
+
+    wavelength = _validate_grid(wavelength_angstrom)
+    field = _validate_field(field_strength_megagauss)
+    table_field, proton_cyclotron = _paschen_brackett_lookup_field(field, transitions, finite_nuclear_mass)
+    if templates is None:
+        templates = _lyman_templates(atmosphere, dispersion)
+    local = atmosphere if local is None else local
+    population = _population_scale(atmosphere, local, 1)
+    shape = (wavelength.size, atmosphere.n_depth)
+    manifolds = {q: np.zeros(shape) for q in (-1, 0, 1)}
+    phases = {q: np.zeros(shape) for q in (-1, 0, 1)}
+    floor = max(t.beta[0] for group in transitions.values() for t in group) * H2DB_REFERENCE_FIELD_MEGAGAUSS
+    lines = {line.upper_level: line for line in LYMAN_LINES}
+    for (_, upper), group in transitions.items():
+        line, template = lines[upper], templates[upper]
+        rest_frequency = LIGHT_SPEED / (line.wavelength_vacuum_angstrom * 1.0e-8)
+        rest_energy = 1.0 - 1.0 / upper**2
+        for transition in group:
+            # Strengths and energies are smooth in B: below the first tabulated field keep its strength and
+            # scale its displacement linearly to B = 0.
+            energy, dipole, _ = transition.values_at_field(max(field, floor))
+            strength = max(energy * dipole, 0.0)
+            if strength <= 0.0:
+                continue
+            line_energy = (transition.values_at_field(max(table_field, floor))[0]
+                           - proton_cyclotron * transition.delta_m)
+            if field < floor:
+                line_energy = rest_energy + (line_energy - rest_energy) * field / floor
+            frequency = rest_frequency * line_energy / rest_energy
+            weight = (
+                strength / line.absorption_oscillator_strength * population
+                * _stimulated_emission_ratio(atmosphere.temperature, rest_frequency, frequency)
+            )[np.newaxis, :]
+            q = int(np.sign(transition.delta_m))
+            shift = frequency - rest_frequency
+            manifolds[q] += weight * _translated_profile(template, wavelength, shift)
+            if dispersion:
+                phases[q] += weight * _translated_profile(
+                    template, wavelength, shift, template.dispersion, dispersion_center_hz=rest_frequency)
+    result = PolarizedOpacity(manifolds[-1], manifolds[0], manifolds[1])
+    if dispersion:
+        return result, PolarizedOpacity(phases[-1], phases[0], phases[1])
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Continuum
 
@@ -1660,7 +1751,9 @@ class MagneticPhysics:
     motional_scale: float = 1.0
     # n=3, 4 components (h2db_paschen_brackett_manifolds); None = off.
     paschen_brackett_transitions: dict[tuple[int, int], tuple[H2dbTransition, ...]] | None = None
-    # Magneto-ionic free electrons with the cyclotron resonance (synthesis only; opt-in).
+    # Lyman components 1s0 -> n=2..4 (lyman_manifolds); None = off.
+    lyman_transitions: dict[tuple[int, int], tuple[H2dbTransition, ...]] | None = None
+    # Magneto-ionic free electrons with the cyclotron resonance (opt-in).
     include_cyclotron_absorption: bool = False
 
     def regime(self, maximum_field_megagauss: float) -> str:
@@ -1909,6 +2002,19 @@ def synthesize_magnetic_hydrogen_spectrum(
                     lines = lines + extra
                 else:
                     lines, line_dispersion = lines + extra[0], line_dispersion + extra[1]
+            if physics.lyman_transitions is not None and regime == "h2db" and field > 0.0:
+                key = ("lyman", line_dispersion is not None)
+                if key not in cache:
+                    cache[key] = _lyman_templates(atmosphere, line_dispersion is not None)
+                extra = lyman_manifolds(
+                    atmosphere, wavelength, field, physics.lyman_transitions,
+                    local=local, templates=cache[key], dispersion=line_dispersion is not None,
+                    finite_nuclear_mass=physics.include_finite_nuclear_mass,
+                )
+                if line_dispersion is None:
+                    lines = lines + extra
+                else:
+                    lines, line_dispersion = lines + extra[0], line_dispersion + extra[1]
             unpolarized, rwa = magnetic_continuum(
                 local,
                 wavelength,
@@ -2134,6 +2240,140 @@ def synthesize_magnetic_hydrogen_spectrum(
     return StokesSpectrum(wavelength, flux, metadata, *polarization_flux, continuum_flux)
 
 
+def cyclotron_structure_wavelengths(field_strength_megagauss: float) -> FloatArray:
+    """Mesh resolving the cyclotron resonance of one field for a structure.
+
+    Geometric in detuning from 0.05 A to 2 % of lambda_c on both sides (as in
+    the mean-field structure of 4e73b43): the resonance is far narrower than an
+    opacity-sampling mesh, and a few arbitrary detunings give a wrong, stiff
+    energy exchange.
+    """
+
+    field = _validate_field(field_strength_megagauss)
+    if field <= 0.0:
+        return np.zeros(0)
+    center = 2.0 * PI * LIGHT_SPEED**2 * ELECTRON_MASS / (
+        ELEMENTARY_CHARGE_ESU * field * 1.0e6
+    ) * 1.0e8
+    offsets = np.geomspace(0.05, 0.02 * center, 160)
+    return np.concatenate((center - offsets[::-1], [center], center + offsets))
+
+
+def magnetic_structure_hooks(
+    field_strength_megagauss: float,
+    physics: MagneticPhysics,
+    effective_temperature: float,
+) -> dict[str, object]:
+    """Opacity and EOS hooks relaxing a structure in one uniform field.
+
+    For :func:`radiative_equilibrium_hydrogen_atmosphere`: the field has an
+    unknown (isotropic) direction, so every polarized opacity enters as the
+    mean of its three manifolds (``PolarizedOpacity.isotropic``) and the free
+    electrons as their angle average.  The physics is that of the synthesis
+    at this field: Balmer manifolds (H2db above 1 MG, zero-field Stark
+    kernel), the magnetic Saha/HM EOS, the RWA bound-free continuum with its
+    dissolved-level pseudo-continuum, and the magneto-ionic free electrons
+    (absorption replaces the zero-field free-free, scattering the Thomson
+    term) when the cyclotron option is on.  Finite mass, the n = 2 -> 2 and
+    n = 3, 4 components and the motional kernel are synthesis-only options.
+    Paschen and Brackett lines stay zero-field, and so do the Lyman lines
+    unless ``physics.lyman_transitions`` is set.  The mesh adds 10 A
+    sampling over the Balmer components and +-4 A at 0.2 A around each, and
+    the cyclotron mesh.  Returns keyword arguments for the solver.
+    """
+
+    field = _validate_field(field_strength_megagauss)
+    regime = physics.regime(field)
+    rwa = physics.include_rwa_photoionization and regime == "h2db" and field > 0.0
+    cyclotron = physics.include_cyclotron_absorption and field > 0.0
+    hooks: dict[str, object] = {"include_series_pseudocontinuum": False}
+
+    if physics.include_magnetic_eos and regime == "h2db":
+        from .magnetic_eos import magnetic_hummer_mihalas_hydrogen_lte
+
+        if physics.energies is None:
+            raise ValueError("the magnetic EOS requires the H2db energy database")
+
+        def eos(temperature: FloatArray, pressure: FloatArray) -> object:
+            return magnetic_hummer_mihalas_hydrogen_lte(
+                temperature, pressure, field, physics.energies,  # type: ignore[arg-type]
+                include_centered_motion=physics.include_centered_motion,
+            )
+
+        hooks["hydrogen_eos_function"] = eos
+
+    def balmer(current: Atmosphere, wavelength: FloatArray) -> FloatArray:
+        grid = np.ascontiguousarray(wavelength, dtype=np.float64)
+        templates = _kurucz_griem_templates(
+            current, 22 if regime == "linear-zeeman" else MAXIMUM_H2DB_BALMER_UPPER_LEVEL, False
+        )
+        return _balmer_manifolds(current, grid, field, physics, regime, templates, False).isotropic()
+
+    def continuum(current: Atmosphere, wavelength: FloatArray) -> FloatArray:
+        grid = np.ascontiguousarray(wavelength, dtype=np.float64)
+        unpolarized, bound_free = magnetic_continuum(
+            current, grid, field, physics.energies,
+            include_rwa_photoionization=rwa,
+            include_molecular_absorption=physics.include_molecular_absorption,
+            h2_h2_cia_table=physics.h2_h2_cia_table,
+            include_centered_motion=physics.include_centered_motion,
+        )
+        result = unpolarized + bound_free.isotropic()
+        if cyclotron:
+            absorption, _ = isotropic_free_electron_opacity(
+                current, grid, field, angular_quadrature_order=CYCLOTRON_ANGULAR_NODES
+            )
+            result = result - hydrogen_free_free_mass_absorption_coefficient(current, grid) + absorption
+        return np.maximum(result, 0.0)
+
+    hooks["continuum_opacity_function"] = continuum
+    hooks["balmer_opacity_function"] = balmer
+    if cyclotron:
+        from .opacity import electron_scattering_mass_coefficient
+
+        def scattering(current: Atmosphere, wavelength: FloatArray) -> FloatArray:
+            grid = np.ascontiguousarray(wavelength, dtype=np.float64)
+            _, magnetic = isotropic_free_electron_opacity(
+                current, grid, field, angular_quadrature_order=CYCLOTRON_ANGULAR_NODES
+            )
+            return magnetic - electron_scattering_mass_coefficient(current)[np.newaxis, :]
+
+        hooks["scattering_opacity_function"] = scattering
+
+    extra = [cyclotron_structure_wavelengths(field)] if cyclotron else []
+    if physics.lyman_transitions is not None and regime == "h2db" and field > 0.0:
+
+        def lyman(current: Atmosphere, wavelength: FloatArray) -> FloatArray:
+            grid = np.ascontiguousarray(wavelength, dtype=np.float64)
+            return lyman_manifolds(current, grid, field, physics.lyman_transitions).isotropic()  # type: ignore[arg-type]
+
+        hooks["lyman_opacity_function"] = lyman
+        lyman_centers = np.asarray([
+            1.0e8 / (109_678.77 * transition.values_at_field(field)[0])
+            for group in physics.lyman_transitions.values() for transition in group
+            if np.prod(transition.values_at_field(field)[:2]) > 1.0e-3
+        ])
+        extra.append(np.arange(500.0, 1_900.0, 2.0))
+        extra.extend(center + np.arange(-4.0, 4.001, 0.2) for center in lyman_centers)
+    if regime == "h2db" and field > 0.0 and physics.transitions is not None:
+        temperature = np.asarray([0.8 * float(effective_temperature)])
+        centers = np.concatenate([
+            physics.transitions.balmer_components(
+                line.upper_level, line.wavelength_vacuum_angstrom, field, temperature
+            ).wavelength_angstrom
+            for line in BALMER_LINES
+            if line.upper_level <= MAXIMUM_H2DB_BALMER_UPPER_LEVEL
+            and line.upper_level in physics.transitions.transitions_by_upper_level
+        ])
+        centers = centers[(centers > 912.0) & (centers < 100_000.0)]
+        extra.append(np.arange(max(912.0, centers.min() - 150.0), min(100_000.0, centers.max() + 150.0), 10.0))
+        extra.extend(center + np.arange(-4.0, 4.001, 0.2) for center in centers)
+    if extra:
+        mesh = np.concatenate(extra)
+        hooks["additional_structure_wavelength_angstrom"] = mesh[(mesh > 100.0) & (mesh < 100_000.0)]
+    return hooks
+
+
 def default_magnetic_da_wavelength_grid() -> FloatArray:
     """Return a 3600--7000 A grid resolving magnetic Balmer components."""
 
@@ -2150,6 +2390,9 @@ def default_magnetic_da_wavelength_grid() -> FloatArray:
 
 
 __all__ = [
+    "cyclotron_structure_wavelengths",
+    "lyman_manifolds",
+    "magnetic_structure_hooks",
     "BalmerLineTemplate",
     "DAH_WAVELENGTH_RANGE_ANGSTROM",
     "LINEAR_ZEEMAN_FREQUENCY_HZ_PER_GAUSS",

@@ -159,8 +159,8 @@ def test_dah_configuration_and_selection():
         compute_dah(DAHConfig(dipole_offset_radius=(0.0, 0.0, 0.1)))
     with pytest.raises(ValueError, match="field_angle_deg"):
         compute_dah(DAHConfig(field_geometry="dipole", field_angle_deg=30.0))
-    with pytest.raises(ValueError, match="3400"):
-        compute_dah(DAHConfig(), np.arange(3000.0, 5000.0))
+    with pytest.raises(ValueError, match="1000"):
+        compute_dah(DAHConfig(), np.arange(900.0, 5000.0))
 
 
 def test_bundled_validation_targets_load_and_score_a_flat_model():

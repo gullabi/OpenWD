@@ -525,8 +525,14 @@ def compute_da(
         [int, Atmosphere, Mapping[str, object]], None
     ]
     | None = None,
+    structure_hooks: Mapping[str, object] | None = None,
 ) -> ModelResult:
-    """Calculate a DA with cubic synthesis and the established atmosphere solve."""
+    """Calculate a DA with cubic synthesis and the established atmosphere solve.
+
+    ``structure_hooks`` are extra keyword arguments of every
+    :func:`radiative_equilibrium_hydrogen_atmosphere` call (its opacity and
+    EOS hooks; the magnetic DAH structure uses them).
+    """
 
     if synthesis_transfer not in ("formal-linear", "formal-pchip"):
         raise ValueError("unsupported DA synthesis_transfer")
@@ -596,6 +602,7 @@ def compute_da(
             convective_seed=config.convective_seed,
             thermal_branch_seed=config.thermal_branch_restarts > 0,
         )
+        relaxation_kwargs.update(structure_hooks or {})
         full_depth = (
             100 if config.quality == "production" else resolution.n_depth
         )
