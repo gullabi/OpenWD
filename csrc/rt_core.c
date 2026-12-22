@@ -1,6 +1,8 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
 #include "humlicek_w4.h"
 
 PyObject *openwd_stark_manifold_bins(PyObject *, PyObject *);
@@ -3205,6 +3207,214 @@ cleanup:
     return result;
 }
 
+/*
+ * Difference-form block Feautrier elimination of wd_spectra._stable_feautrier:
+ * row i is Q u_i + A (u_i - u_{i-1}) + C (u_i - u_{i+1}) = b_i with diagonal
+ * A, C over n_ray rays; G_i = Q_i + A_i P_{i-1}^{-1} G_{i-1}, P_i = C_i + G_i.
+ */
+
+/* LU with partial pivoting, in place (row-major); -1 for an exactly singular matrix. */
+static int
+small_lu(double *m, int *pivot, Py_ssize_t n)
+{
+    Py_ssize_t col, row, k;
+    for (col = 0; col < n; ++col) {
+        Py_ssize_t best = col;
+        for (row = col + 1; row < n; ++row)
+            if (fabs(m[row * n + col]) > fabs(m[best * n + col])) best = row;
+        pivot[col] = (int)best;
+        if (m[best * n + col] == 0.0) return -1;
+        if (best != col)
+            for (k = 0; k < n; ++k) {
+                const double swap = m[col * n + k];
+                m[col * n + k] = m[best * n + k];
+                m[best * n + k] = swap;
+            }
+        for (row = col + 1; row < n; ++row) {
+            const double factor = m[row * n + col] /= m[col * n + col];
+            for (k = col + 1; k < n; ++k) m[row * n + k] -= factor * m[col * n + k];
+        }
+    }
+    return 0;
+}
+
+/* Overwrite the n x width right-hand side x by M^{-1} x. */
+static void
+small_lu_solve(const double *m, const int *pivot, Py_ssize_t n, double *restrict x, Py_ssize_t width)
+{
+    Py_ssize_t row, col, k;
+    for (row = 0; row < n; ++row)
+        if (pivot[row] != row)
+            for (k = 0; k < width; ++k) {
+                const double swap = x[row * width + k];
+                x[row * width + k] = x[pivot[row] * width + k];
+                x[pivot[row] * width + k] = swap;
+            }
+    for (row = 1; row < n; ++row)
+        for (col = 0; col < row; ++col) {
+            const double factor = m[row * n + col];
+            for (k = 0; k < width; ++k) x[row * width + k] -= factor * x[col * width + k];
+        }
+    for (row = n - 1; row >= 0; --row) {
+        const double diagonal = m[row * n + row];
+        for (col = row + 1; col < n; ++col) {
+            const double factor = m[row * n + col];
+            for (k = 0; k < width; ++k) x[row * width + k] -= factor * x[col * width + k];
+        }
+        for (k = 0; k < width; ++k) x[row * width + k] /= diagonal;
+    }
+}
+
+/* Get C-contiguous float64 buffers of the given rank; the last n_writable are outputs. */
+static int
+get_double_arrays(PyObject **objects, Py_buffer *views, int count, int n_writable, const int *rank)
+{
+    int index;
+    for (index = 0; index < count; ++index) {
+        const int flags = PyBUF_FORMAT | PyBUF_ND | PyBUF_STRIDES |
+                          (index >= count - n_writable ? PyBUF_WRITABLE : 0);
+        if (PyObject_GetBuffer(objects[index], &views[index], flags) < 0) return -1;
+        if (!is_double_buffer(&views[index]) || !PyBuffer_IsContiguous(&views[index], 'C') ||
+            views[index].ndim != rank[index]) {
+            PyErr_SetString(PyExc_ValueError, "Feautrier arrays must be C-contiguous float64 of the documented rank");
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int
+same_shape(const Py_buffer *view, Py_ssize_t a, Py_ssize_t b, Py_ssize_t c, Py_ssize_t d)
+{
+    return view->shape[0] == a && view->shape[1] == b && view->shape[2] == c &&
+           (view->ndim == 3 || view->shape[3] == d);
+}
+
+static PyObject *
+feautrier_eliminate(PyObject *self, PyObject *args)
+{
+    static const int rank[5] = {4, 3, 3, 4, 4};
+    PyObject *objects[5], *result = NULL;
+    Py_buffer views[5] = {{0}};
+    double *work = NULL;
+    int *pivot = NULL, index, singular = 0;
+    (void)self;
+    if (!PyArg_ParseTuple(args, "OOOOO:feautrier_eliminate", &objects[0], &objects[1],
+                          &objects[2], &objects[3], &objects[4])) return NULL;
+    if (get_double_arrays(objects, views, 5, 2, rank) < 0) goto cleanup;
+    {
+        const Py_ssize_t nw = views[0].shape[0], nd = views[0].shape[1], nr = views[0].shape[2];
+        const Py_ssize_t block = nr * nr;
+        const double *q = views[0].buf, *a = views[1].buf, *c = views[2].buf;
+        double *g = views[3].buf, *p = views[4].buf;
+        Py_ssize_t w, i, r, k;
+        for (index = 0; index < 5; ++index)
+            if (!same_shape(&views[index], nw, nd, nr, nr)) {
+                PyErr_SetString(PyExc_ValueError, "Feautrier array shapes do not match");
+                goto cleanup;
+            }
+        work = malloc((size_t)(2 * block + 1) * sizeof(double));
+        pivot = malloc((size_t)(nr + 1) * sizeof(int));
+        if (work == NULL || pivot == NULL) { PyErr_NoMemory(); goto cleanup; }
+        Py_BEGIN_ALLOW_THREADS
+        for (w = 0; w < nw && !singular; ++w) {
+            for (i = 0; i < nd; ++i) {
+                const Py_ssize_t at = w * nd + i;
+                memcpy(g + at * block, q + at * block, (size_t)block * sizeof(double));
+                if (i > 0) {
+                    memcpy(work, p + (at - 1) * block, (size_t)block * sizeof(double));
+                    memcpy(work + block, g + (at - 1) * block, (size_t)block * sizeof(double));
+                    if (small_lu(work, pivot, nr) < 0) { singular = 1; break; }
+                    small_lu_solve(work, pivot, nr, work + block, nr);
+                    for (r = 0; r < nr; ++r)
+                        for (k = 0; k < nr; ++k)
+                            g[at * block + r * nr + k] += a[at * nr + r] * work[block + r * nr + k];
+                }
+                memcpy(p + at * block, g + at * block, (size_t)block * sizeof(double));
+                for (r = 0; r < nr; ++r) p[at * block + r * nr + r] += c[at * nr + r];
+            }
+        }
+        Py_END_ALLOW_THREADS
+    }
+    result = PyBool_FromLong(!singular);
+cleanup:
+    free(work);
+    free(pivot);
+    for (index = 0; index < 5; ++index) if (views[index].obj != NULL) PyBuffer_Release(&views[index]);
+    return result;
+}
+
+static PyObject *
+feautrier_solve(PyObject *self, PyObject *args)
+{
+    static const int rank[6] = {3, 4, 4, 4, 4, 4};
+    PyObject *objects[6], *result = NULL;
+    Py_buffer views[6] = {{0}};
+    double *lu = NULL;
+    int *pivot = NULL, index, singular = 0;
+    (void)self;
+    if (!PyArg_ParseTuple(args, "OOOOOO:feautrier_solve", &objects[0], &objects[1], &objects[2],
+                          &objects[3], &objects[4], &objects[5])) return NULL;
+    if (get_double_arrays(objects, views, 6, 3, rank) < 0) goto cleanup;
+    {
+        const Py_ssize_t nw = views[3].shape[0], nd = views[3].shape[1], nr = views[3].shape[2],
+                         nk = views[3].shape[3], block = nr * nr, width = nr * nk;
+        const double *a = views[0].buf, *g = views[1].buf, *p = views[2].buf;
+        double *reduced = views[3].buf, *u = views[4].buf, *jump = views[5].buf;
+        Py_ssize_t w, i, r, s, k;
+        if (nd < 2 || !same_shape(&views[0], nw, nd, nr, 0) || !same_shape(&views[1], nw, nd, nr, nr) ||
+            !same_shape(&views[2], nw, nd, nr, nr) || !same_shape(&views[4], nw, nd, nr, nk) ||
+            !same_shape(&views[5], nw, nd - 1, nr, nk)) {
+            PyErr_SetString(PyExc_ValueError, "Feautrier array shapes do not match");
+            goto cleanup;
+        }
+        lu = malloc((size_t)(nd * block + 1) * sizeof(double));
+        pivot = malloc((size_t)(nd * nr + 1) * sizeof(int));
+        if (lu == NULL || pivot == NULL) { PyErr_NoMemory(); goto cleanup; }
+        Py_BEGIN_ALLOW_THREADS
+        for (w = 0; w < nw && !singular; ++w) {
+            double *b = reduced + w * nd * width, *x = u + w * nd * width, *d = jump + w * (nd - 1) * width;
+            memcpy(lu, p + w * nd * block, (size_t)(nd * block) * sizeof(double));
+            for (i = 0; i < nd; ++i)
+                if (small_lu(lu + i * block, pivot + i * nr, nr) < 0) { singular = 1; break; }
+            if (singular) break;
+            for (i = 1; i < nd; ++i) {
+                double *previous = x; /* scratch: u is filled by the back substitution below */
+                memcpy(previous, b + (i - 1) * width, (size_t)width * sizeof(double));
+                small_lu_solve(lu + (i - 1) * block, pivot + (i - 1) * nr, nr, previous, nk);
+                for (r = 0; r < nr; ++r) {
+                    const double factor = a[(w * nd + i) * nr + r];
+                    for (k = 0; k < nk; ++k) b[i * width + r * nk + k] += factor * previous[r * nk + k];
+                }
+            }
+            memcpy(x + (nd - 1) * width, b + (nd - 1) * width, (size_t)width * sizeof(double));
+            small_lu_solve(lu + (nd - 1) * block, pivot + (nd - 1) * nr, nr, x + (nd - 1) * width, nk);
+            for (i = nd - 2; i >= 0; --i) {
+                const double *next = x + (i + 1) * width;
+                double *step = d + i * width;
+                for (r = 0; r < nr; ++r) {
+                    /* G u first, then minus b: the terms of G u nearly cancel at small absorption. */
+                    for (k = 0; k < nk; ++k) step[r * nk + k] = 0.0;
+                    for (s = 0; s < nr; ++s) {
+                        const double factor = g[(w * nd + i) * block + r * nr + s];
+                        for (k = 0; k < nk; ++k) step[r * nk + k] += factor * next[s * nk + k];
+                    }
+                    for (k = 0; k < nk; ++k) step[r * nk + k] -= b[i * width + r * nk + k];
+                }
+                small_lu_solve(lu + i * block, pivot + i * nr, nr, step, nk);
+                for (k = 0; k < width; ++k) x[i * width + k] = next[k] - step[k];
+            }
+        }
+        Py_END_ALLOW_THREADS
+    }
+    result = PyBool_FromLong(!singular);
+cleanup:
+    free(lu);
+    free(pivot);
+    for (index = 0; index < 6; ++index) if (views[index].obj != NULL) PyBuffer_Release(&views[index]);
+    return result;
+}
+
 static PyMethodDef module_methods[] = {
     {"stark_manifold_bins", openwd_stark_manifold_bins, METH_VARARGS,
      PyDoc_STR("Deposit the existing Stark field-segment pattern on fine and coarse grids.")},
@@ -3220,6 +3430,10 @@ static PyMethodDef module_methods[] = {
      PyDoc_STR("accumulate_bound_free_nlte(sigma, population, density, lower, upper, exp, planck, absorption, emissivity) -> None")},
     {"emergent_flux", emergent_flux, METH_VARARGS,
      PyDoc_STR("emergent_flux(tau, source, mu, weight) -> list")},
+    {"feautrier_eliminate", feautrier_eliminate, METH_VARARGS,
+     PyDoc_STR("feautrier_eliminate(q, a, c, g, p) -> bool; fills g and p, False if singular")},
+    {"feautrier_solve", feautrier_solve, METH_VARARGS,
+     PyDoc_STR("feautrier_solve(a, g, p, rhs, u, jump) -> bool; overwrites rhs, fills u and jump, False if singular")},
     {"stokes_cell_weights", stokes_cell_weights, METH_VARARGS,
      PyDoc_STR("stokes_cell_weights(q, v, rho_q, rho_v, delta, decay, first) -> None")},
     {"piecewise_linear_lorentz_convolution",

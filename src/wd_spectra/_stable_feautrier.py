@@ -14,6 +14,11 @@ from __future__ import annotations
 import numpy as np
 from .radiative_transfer import RadiationField, angular_quadrature, _validate_inputs
 
+try:
+    from . import _rt
+except ImportError:  # pragma: no cover - optional C extension
+    _rt = None
+
 
 def _positive_surface_depth(tau):
     if np.any(tau[:, 0] <= 0):
@@ -47,11 +52,21 @@ class _DifferenceFactors:
         eye = np.eye(nr)
         q = np.broadcast_to(eye, (nw, nd + 1, nr, nr)).copy()
         q[:, 1:-1] -= scattering_fraction[:, :-1, None, None] * self.weight
+        self._eliminate(q)
+
+    def _eliminate(self, q):
+        """Forward elimination of the blocks ``q`` with the couplings ``a`` and ``c``."""
         self.g = np.empty_like(q)
         self.p = np.empty_like(q)
+        compiled = getattr(_rt, "feautrier_eliminate", None)
+        if compiled is not None:
+            if not compiled(q, self.a, self.c, self.g, self.p):
+                raise np.linalg.LinAlgError("Singular matrix")
+            return
+        eye = np.eye(q.shape[-1])
         self.g[:, 0] = q[:, 0]
         self.p[:, 0] = self.g[:, 0] + self.c[:, 0, :, None] * eye
-        for i in range(1, nd + 1):
+        for i in range(1, q.shape[1]):
             self.g[:, i] = q[:, i] + self.a[:, i, :, None] * np.linalg.solve(
                 self.p[:, i - 1], self.g[:, i - 1]
             )
@@ -67,6 +82,13 @@ class _DifferenceFactors:
         vector = rhs.ndim == 3
         reduced = rhs[..., None].copy() if vector else rhs.copy()
         nw, nd, nr, nk = reduced.shape
+        compiled = getattr(_rt, "feautrier_solve", None)
+        if compiled is not None and not reconstruct_intensity:
+            u = np.empty((nw, nd, nr, nk))
+            jump = np.empty((nw, nd - 1, nr, nk))
+            if not compiled(self.a, self.g, self.p, np.ascontiguousarray(reduced, dtype=float), u, jump):
+                raise np.linalg.LinAlgError("Singular matrix")
+            return (u[..., 0], jump[..., 0]) if vector else (u, jump)
         for i in range(1, nd):
             reduced[:, i] += self.a[:, i, :, None] * np.linalg.solve(
                 self.p[:, i - 1], reduced[:, i - 1]

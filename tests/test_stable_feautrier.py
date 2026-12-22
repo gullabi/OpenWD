@@ -189,3 +189,19 @@ def test_thin_cells_against_70_digit_discrete_reference():
     )
     # Ensure this regression actually exposes the original loss of precision.
     assert np.max(abs(old.mean_intensity[0] - expected)) > 1e-7
+
+
+def test_compiled_elimination_equals_the_numpy_one(monkeypatch):
+    from wd_spectra import _stable_feautrier as module
+
+    if getattr(module._rt, "feautrier_solve", None) is None:
+        pytest.skip("the C extension is not built")
+    rng = np.random.default_rng(3)
+    tau = np.cumsum(10.0 ** rng.uniform(-9, 1, (6, 12)), axis=1)
+    fraction = rng.uniform(0.0, 1.0, tau.shape)
+    rhs = rng.uniform(0.0, 1.0, (6, 13, 3, 5))
+    compiled = module._DifferenceFactors(tau, fraction, 3).solve(rhs)
+    monkeypatch.setattr(module, "_rt", None)
+    reference = module._DifferenceFactors(tau, fraction, 3).solve(rhs)
+    for new, old in zip(compiled, reference):
+        np.testing.assert_allclose(new, old, rtol=1e-10, atol=1e-13)
