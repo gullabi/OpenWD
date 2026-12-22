@@ -3246,7 +3246,7 @@ small_lu(double *m, int *pivot, Py_ssize_t n)
 
 /* Overwrite the n x width right-hand side x by M^{-1} x. */
 static void
-small_lu_solve(const double *m, const int *pivot, Py_ssize_t n, double *restrict x, Py_ssize_t width)
+small_lu_solve(const double *m, const int *pivot, Py_ssize_t n, double *x, Py_ssize_t width)
 {
     Py_ssize_t row, col, k;
     for (row = 0; row < n; ++row)
@@ -3631,7 +3631,7 @@ add_interpolated_rows(PyObject *self, PyObject *args)
         Py_BEGIN_ALLOW_THREADS
         for (j = 0; j < count; ++j) {
             const double *lower = values + at[j] * nd, *upper = lower + nd;
-            double *restrict target = output + row[j] * nd;
+            double *target = output + row[j] * nd;
             const double w = weight[j], v = 1.0 - w;
             for (k = 0; k < nd; ++k) target[k] += scale[k] * (v * lower[k] + w * upper[k]);
         }
