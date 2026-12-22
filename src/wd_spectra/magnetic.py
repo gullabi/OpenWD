@@ -2302,6 +2302,16 @@ def magnetic_structure_hooks(
 
         hooks["hydrogen_eos_function"] = eos
 
+    latest_free_electrons: list[object] = [None, None, None]
+
+    def free_electrons(current: Atmosphere, wavelength: FloatArray) -> tuple[FloatArray, FloatArray]:
+        # The solver asks for the absorption and the scattering of one state in separate calls.
+        if latest_free_electrons[0] is not current or latest_free_electrons[1] is not wavelength:
+            latest_free_electrons[:] = current, wavelength, isotropic_free_electron_opacity(
+                current, wavelength, field, angular_quadrature_order=CYCLOTRON_ANGULAR_NODES
+            )
+        return latest_free_electrons[2]  # type: ignore[return-value]
+
     def balmer(current: Atmosphere, wavelength: FloatArray) -> FloatArray:
         grid = np.ascontiguousarray(wavelength, dtype=np.float64)
         templates = _kurucz_griem_templates(
@@ -2320,9 +2330,7 @@ def magnetic_structure_hooks(
         )
         result = unpolarized + bound_free.isotropic()
         if cyclotron:
-            absorption, _ = isotropic_free_electron_opacity(
-                current, grid, field, angular_quadrature_order=CYCLOTRON_ANGULAR_NODES
-            )
+            absorption, _ = free_electrons(current, wavelength)
             result = result - hydrogen_free_free_mass_absorption_coefficient(current, grid) + absorption
         return np.maximum(result, 0.0)
 
@@ -2332,10 +2340,7 @@ def magnetic_structure_hooks(
         from .opacity import electron_scattering_mass_coefficient
 
         def scattering(current: Atmosphere, wavelength: FloatArray) -> FloatArray:
-            grid = np.ascontiguousarray(wavelength, dtype=np.float64)
-            _, magnetic = isotropic_free_electron_opacity(
-                current, grid, field, angular_quadrature_order=CYCLOTRON_ANGULAR_NODES
-            )
+            _, magnetic = free_electrons(current, wavelength)
             return magnetic - electron_scattering_mass_coefficient(current)[np.newaxis, :]
 
         hooks["scattering_opacity_function"] = scattering
