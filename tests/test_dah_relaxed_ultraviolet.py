@@ -83,3 +83,10 @@ def _databases():
 def test_relaxed_structure_field_is_validated():
     with pytest.raises(ValueError, match="relaxed_structure_field_megagauss"):
         compute_dah(DAHConfig(relaxed_structure_field_megagauss=-1.0))
+
+
+def test_lyman_lines_are_refused_below_the_h2db_regime():
+    for fields in (dict(magnetic_field_megagauss=1.0),
+                   dict(magnetic_field_megagauss=5.0, relaxed_structure_field_megagauss=0.5)):
+        with pytest.raises(ValueError, match="include_lyman_lines"):
+            compute_dah(DAHConfig(include_lyman_lines=True, **fields))

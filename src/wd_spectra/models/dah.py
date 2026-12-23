@@ -536,6 +536,9 @@ def compute_dah(
         _paschen_brackett_lookup_field(lookup_bound, paschen_brackett, config.include_finite_nuclear_mass)
     lyman = None
     if config.include_lyman_lines:
+        relaxed = config.relaxed_structure_field_megagauss
+        if not strong or (relaxed is not None and relaxed <= WEAK_FIELD_MAXIMUM_MEGAGAUSS):
+            raise ValueError("include_lyman_lines requires fields above 1 MG (H2db components)")
         data.require(data.lyman_components)
         lyman = read_h2db_paschen_brackett_transitions(data.lyman_components)
     motional = None
