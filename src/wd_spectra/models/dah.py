@@ -24,6 +24,7 @@ from ..magnetic import (
     _validate_surface_cells,
     default_magnetic_da_wavelength_grid,
     dipole_surface_cells,
+    magnetic_structure_hooks,
     synthesize_magnetic_hydrogen_spectrum,
     uniform_field_surface_cells,
 )
@@ -119,6 +120,12 @@ class DAHConfig:
     # Magneto-ionic free electrons with the cyclotron resonance, in the synthesis only (opt-in;
     # restored from 4e73b43 without its mean-field structure).
     include_cyclotron_absorption: bool = False
+    # The Lyman components 1s0 -> n=2..4, in the synthesis and in a relaxed structure (opt-in).
+    include_lyman_lines: bool = False
+    # Opt-in: relax the structure with the magnetic opacities and EOS of a
+    # uniform field of this strength and unknown direction (isotropic angle
+    # average; magnetic.magnetic_structure_hooks). None = zero-field structure.
+    relaxed_structure_field_megagauss: float | None = None
 
 
 def _validate_transfer_config(config: DAHConfig, *, custom_surface_cells: bool = False) -> None:
@@ -157,6 +164,7 @@ DAH_PAPER_PRESCRIPTION: Mapping[str, object] = MappingProxyType({
     "include_intrashell_lines": False,
     "include_paschen_brackett_lines": False,
     "include_cyclotron_absorption": False,
+    "include_lyman_lines": False,
 })
 
 
@@ -351,6 +359,9 @@ def _validate(config: DAHConfig, *, custom_surface_cells: bool = False) -> None:
         raise ValueError("balmer_line_broadening must be 'zero_field_stark' or 'motional'")
     if not (np.isfinite(config.motional_scale) and config.motional_scale >= 0.0):
         raise ValueError("motional_scale must be finite and non-negative")
+    relaxed = config.relaxed_structure_field_megagauss
+    if relaxed is not None and (not np.isfinite(relaxed) or relaxed <= 0.0):
+        raise ValueError("relaxed_structure_field_megagauss must be finite and positive")
     drift = config.disk_component_drift_angstrom
     if custom_surface_cells and drift is not None:
         raise ValueError("custom surface_cells do not support disk_component_drift_angstrom compression")
@@ -422,7 +433,11 @@ def _structure_request_config(config: DAHConfig, *, custom_surface_cells: bool) 
     options = dict(polarized_transfer="scalar-stokes-i", return_stokes=False, sky_position_angle_deg=0.,
                    include_finite_nuclear_mass=False, include_intrashell_lines=False,
                    balmer_line_broadening="zero_field_stark", motional_scale=1.0,
-                   include_paschen_brackett_lines=False, include_cyclotron_absorption=False)
+                   include_paschen_brackett_lines=False,
+                   include_cyclotron_absorption=(config.include_cyclotron_absorption
+                                                 and config.relaxed_structure_field_megagauss is not None),
+                   include_lyman_lines=(config.include_lyman_lines
+                                        and config.relaxed_structure_field_megagauss is not None))
     if custom_surface_cells:
         # A supplied map replaces the built-in geometry controls. The actual
         # field distribution/weights/bounds are identified separately below.
@@ -519,6 +534,13 @@ def compute_dah(
         paschen_brackett = read_h2db_paschen_brackett_transitions(data.h2db_paschen_brackett_subset)
         lookup_bound = maximum_field if cells.field_bounds_exact else float(np.max(cells.field_strength_megagauss))
         _paschen_brackett_lookup_field(lookup_bound, paschen_brackett, config.include_finite_nuclear_mass)
+    lyman = None
+    if config.include_lyman_lines:
+        relaxed = config.relaxed_structure_field_megagauss
+        if not strong or (relaxed is not None and relaxed <= WEAK_FIELD_MAXIMUM_MEGAGAUSS):
+            raise ValueError("include_lyman_lines requires fields above 1 MG (H2db components)")
+        data.require(data.lyman_components)
+        lyman = read_h2db_paschen_brackett_transitions(data.lyman_components)
     motional = None
     if strong and config.balmer_line_broadening == "motional":
         data.require(data.motional_stark_table)
@@ -554,6 +576,7 @@ def compute_dah(
         motional_scale=config.motional_scale,
         include_intrashell_lines=config.include_intrashell_lines,
         paschen_brackett_transitions=paschen_brackett,
+        lyman_transitions=lyman,
         include_cyclotron_absorption=config.include_cyclotron_absorption,
         line_regime="h2db" if strong else "linear-zeeman",
     )
@@ -565,6 +588,29 @@ def compute_dah(
         atmosphere = fixed_synthesis_atmosphere(initial_atmosphere, request_fingerprint)  # type: ignore[arg-type]
         structure_description = "caller-supplied structure (not re-relaxed)"
     else:
+        relaxed_field = config.relaxed_structure_field_megagauss
+        structure_hooks = None
+        if relaxed_field is not None:
+            relaxed_strong = relaxed_field > WEAK_FIELD_MAXIMUM_MEGAGAUSS
+            if relaxed_strong and transitions is None:
+                data.require(data.h2db_balmer_subset)
+                transitions = read_h2db_transition_database(data.h2db_balmer_subset)
+                energies = read_h2db_energy_database(data.h2db_balmer_subset)
+            structure_physics = MagneticPhysics(
+                transitions, energies,
+                include_molecular_absorption=molecules, h2_h2_cia_table=cia,
+                include_rwa_photoionization=config.include_rwa_photoionization,
+                include_magnetic_eos=config.include_magnetic_eos,
+                include_centered_motion=config.include_centered_motion,
+                include_cyclotron_absorption=config.include_cyclotron_absorption,
+                lyman_transitions=lyman,
+                line_regime="h2db" if relaxed_strong else "linear-zeeman",
+            )
+            structure_hooks = magnetic_structure_hooks(
+                relaxed_field, structure_physics, config.effective_temperature
+            )
+            if relaxed_field >= CONVECTION_SUPPRESSION_FIELD_MEGAGAUSS and config.mixing_length_alpha is None:
+                mixing_length_alpha = None
         base = compute_da(
             DAConfig(
                 effective_temperature=config.effective_temperature,
@@ -581,12 +627,14 @@ def compute_dah(
             data=data,
             initial_atmosphere=initial_atmosphere,
             iteration_callback=iteration_callback,
+            structure_hooks=structure_hooks,
         )
         atmosphere = atmosphere_with_model_request_fingerprint(
             base.atmosphere, request_fingerprint
         )
         structure_description = (
-            "nonmagnetic DA structure; "
+            ("nonmagnetic DA structure; " if structure_hooks is None else
+             f"structure relaxed in a uniform {relaxed_field:g}-MG field of unknown direction; ")
             + str(base.metadata["convection"])
         )
     convergence_status = warn_if_atmosphere_not_converged(atmosphere, "DAH")
@@ -636,10 +684,15 @@ def compute_dah(
             **geometry_metadata,
             "preset": "DAH-optical-stokes-v1" if config.return_stokes else "DAH-optical-v4",
             "atmosphere_structure": structure_description,
-            "structure_field_megagauss": 0.0,
+            "structure_field_megagauss": (
+                0.0 if config.relaxed_structure_field_megagauss is None or not relax_atmosphere
+                else float(config.relaxed_structure_field_megagauss)
+            ),
             "visible_mean_field_megagauss": structure_field,
             "equilibrium_certificate_scope": (
                 "nonmagnetic DA structure; magnetic spectrum is post-processed"
+                if config.relaxed_structure_field_megagauss is None
+                else "structure relaxed in one uniform field; magnetic spectrum per cell on it"
             ),
             "balmer_profile": "kurucz-griem",
             "normalize_balmer_strength": True,

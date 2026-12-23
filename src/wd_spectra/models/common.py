@@ -273,6 +273,12 @@ class ModelData:
         return self.cache / "h2db/h2db_paschen_brackett_subset.npz"
 
     @property
+    def lyman_components(self) -> Path:
+        """Lyman components in a field: H2db energies, computed strengths (tools/build_lyman_table.py)."""
+
+        return self.cache / "h2db/lyman_components.npz"
+
+    @property
     def motional_stark_table(self) -> Path:
         """Prefer the Balmer table, with support for older external data roots."""
 

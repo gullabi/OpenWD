@@ -1335,6 +1335,12 @@ def radiative_equilibrium_hydrogen_atmosphere(
     metal_line_opacity_sampling_resolution: float | None = None,
     depth_concentration: float = 0.0,
     thermal_branch_seed: bool = False,
+    hydrogen_eos_function: Callable[[FloatArray, FloatArray], object] | None = None,
+    continuum_opacity_function: Callable[[Atmosphere, FloatArray], FloatArray] | None = None,
+    balmer_opacity_function: Callable[[Atmosphere, FloatArray], FloatArray] | None = None,
+    lyman_opacity_function: Callable[[Atmosphere, FloatArray], FloatArray] | None = None,
+    scattering_opacity_function: Callable[[Atmosphere, FloatArray], FloatArray] | None = None,
+    additional_structure_wavelength_angstrom: NDArray[np.float64] | None = None,
     iteration_callback: Callable[
         [int, Atmosphere, Mapping[str, object]], None
     ]
@@ -1376,6 +1382,17 @@ def radiative_equilibrium_hydrogen_atmosphere(
     compact convergence record after every accepted correction. It can be
     used to write resumable checkpoints or inspect spectra during long cool-DA
     relaxations without changing the numerical iteration.
+
+    Opacity and EOS hooks (all optional, used by the magnetic DAH structure):
+    ``hydrogen_eos_function(T, P)`` replaces the hydrogen chemical
+    equilibrium; ``continuum_opacity_function(atmosphere, wavelength)``
+    returns the complete true-absorption continuum (no scattering) and then
+    also defines the Rosseland depth coordinate; ``balmer_opacity_function``
+    and ``lyman_opacity_function`` replace the zero-field Balmer and Lyman
+    line opacity (the latter including the neutral Lyman-alpha wing);
+    ``scattering_opacity_function`` returns a change to the electron plus
+    Rayleigh scattering; ``additional_structure_wavelength_angstrom`` adds
+    points to the frequency mesh.  Without hooks the result is unchanged.
     """
 
     if max_iterations < 1:
@@ -1500,6 +1517,15 @@ def radiative_equilibrium_hydrogen_atmosphere(
                     )
                 )
             )
+    if additional_structure_wavelength_angstrom is not None:
+        extra_wavelength = np.asarray(
+            additional_structure_wavelength_angstrom, dtype=np.float64
+        ).ravel()
+        if np.any(~np.isfinite(extra_wavelength)) or np.any(extra_wavelength <= 0.0):
+            raise ValueError(
+                "additional_structure_wavelength_angstrom must be finite and positive"
+            )
+        wavelength = np.unique(np.concatenate((wavelength, extra_wavelength)))
     metal_wing_sampled_lines = 0
     structure_line_transition_keys: tuple[tuple[str, int, int, int], ...] = ()
     if metal_database is not None and metal_abundances is not None:
@@ -1628,6 +1654,8 @@ def radiative_equilibrium_hydrogen_atmosphere(
             trihydrogen_ion_partition_model=(
                 trihydrogen_ion_partition_model
             ),
+        ) if hydrogen_eos_function is None else hydrogen_eos_function(
+            values, seed.gas_pressure
         )
         result = Atmosphere(
             effective_temperature=seed.effective_temperature,
@@ -1667,12 +1695,18 @@ def radiative_equilibrium_hydrogen_atmosphere(
             include_electron_scattering=False,
             include_rayleigh_scattering=False,
             h2_h2_cia_table=h2_h2_cia_table,
+        ) if continuum_opacity_function is None else np.array(
+            continuum_opacity_function(current_atmosphere, wavelength), dtype=np.float64
         )
+        if absorption.shape != (wavelength.size, current_atmosphere.n_depth):
+            raise ValueError("continuum opacity must have shape (wavelength, depth)")
         if np.any(~np.isfinite(absorption)) or np.any(absorption < 0.0):
             raise ValueError(
                 "hydrogen continuum opacity is non-finite or negative"
             )
-        if include_balmer_lines:
+        if include_balmer_lines and balmer_opacity_function is not None:
+            absorption += balmer_opacity_function(current_atmosphere, wavelength)
+        elif include_balmer_lines:
             absorption += balmer_mass_absorption_coefficient(
                 current_atmosphere,
                 wavelength,
@@ -1696,19 +1730,22 @@ def radiative_equilibrium_hydrogen_atmosphere(
             absorption += brackett_mass_absorption_coefficient(
                 current_atmosphere, wavelength
             )
+        if include_lyman_lines and lyman_opacity_function is not None:
+            absorption += lyman_opacity_function(current_atmosphere, wavelength)
         if include_lyman_lines:
-            absorption += lyman_mass_absorption_coefficient(
-                current_atmosphere,
-                wavelength,
-                unified_allard_table=unified_allard_table,
-            )
+            if lyman_opacity_function is None:
+                absorption += lyman_mass_absorption_coefficient(
+                    current_atmosphere,
+                    wavelength,
+                    unified_allard_table=unified_allard_table,
+                )
             if include_series_pseudocontinuum:
                 absorption += (
                     hydrogen_dissolved_level_pseudocontinuum_mass_absorption_coefficient(
                         current_atmosphere, wavelength
                     )
                 )
-            if include_neutral_lyman_alpha_wing:
+            if include_neutral_lyman_alpha_wing and lyman_opacity_function is None:
                 absorption += (
                     lyman_alpha_neutral_hydrogen_wing_mass_absorption_coefficient(
                         current_atmosphere,
@@ -1782,10 +1819,15 @@ def radiative_equilibrium_hydrogen_atmosphere(
     from .eos import hummer_mihalas_hydrogen_thermodynamics
 
     def scattering_opacity(current: Atmosphere) -> FloatArray:
-        return (
+        result = (
             electron_scattering_mass_coefficient(current)[np.newaxis, :]
             + hydrogen_rayleigh_scattering_mass_coefficient(current, wavelength)
         )
+        if scattering_opacity_function is not None:
+            result = result + scattering_opacity_function(current, wavelength)
+            if np.any(~np.isfinite(result)) or np.any(result < 0.0):
+                raise ValueError("scattering opacity is non-finite or negative")
+        return result
 
     explicit_metal_rosseland_opacity = (
         metal_database is not None
@@ -1797,6 +1839,14 @@ def radiative_equilibrium_hydrogen_atmosphere(
     )
 
     def rosseland_opacity(current: Atmosphere) -> FloatArray:
+        if continuum_opacity_function is not None and not explicit_metal_rosseland_opacity:
+            # The depth coordinate follows the same (magnetic) continuum.
+            return rosseland_mean_from_opacity_grid(
+                wavelength,
+                continuum_opacity_function(current, wavelength)
+                + scattering_opacity(current),
+                current.temperature,
+            )
         if explicit_metal_rosseland_opacity:
             if (
                 hydrogen_structure_absorption_cache.get("atmosphere")
@@ -1888,7 +1938,15 @@ def radiative_equilibrium_hydrogen_atmosphere(
                 else "hummer-mihalas-occupation-probability"
             ),
             "radiative_equilibrium_seed_tau_min": float(tau_min),
-            "radiative_equilibrium_custom_hydrogen_eos": False,
+            "radiative_equilibrium_custom_hydrogen_eos": hydrogen_eos_function is not None,
+            "radiative_equilibrium_opacity_hooks": sorted(
+                name for name, hook in (
+                    ("continuum", continuum_opacity_function),
+                    ("balmer", balmer_opacity_function),
+                    ("lyman", lyman_opacity_function),
+                    ("scattering", scattering_opacity_function),
+                ) if hook is not None
+            ),
             "radiative_equilibrium_resolves_balmer_line_cores": bool(
                 include_balmer_lines
             ),

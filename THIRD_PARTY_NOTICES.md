@@ -261,6 +261,11 @@ n=3, 4 and upper n' > n for beta <= 0.25 whose oscillator strength reaches
 `tools/build_h2db_subset.py --paschen-brackett` documents; kept rows are
 copied without modification.
 
+`src/wd_spectra/data/runtime/cache/h2db/lyman_components.npz` (read only with
+`include_lyman_lines=True`) combines H2db state energies, interpolated from the
+bundled tracks under the same licence, with dipole strengths computed by
+`tools/build_lyman_table.py`; the strengths are not H2db data.
+
 ## DAH Kurucz/Griem profile prescription
 
 `src/wd_spectra/kurucz_griem.py` implements the equations and historical
