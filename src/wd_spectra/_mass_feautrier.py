@@ -52,11 +52,7 @@ class MassFactors(_DifferenceFactors):
         self.c[:,1:-1]=self.mu**2/(self.h[:,1:,None]*volume[:,:,None])
         eye=np.eye(nr);q=np.broadcast_to(eye,(nw,nd+1,nr,nr)).copy()
         q[:,1:-1]-=fraction[:,:-1,None,None]*self.weight
-        self.g=np.empty_like(q);self.p=np.empty_like(q)
-        self.g[:,0]=q[:,0];self.p[:,0]=q[:,0]+self.c[:,0,:,None]*eye
-        for i in range(1,nd+1):
-            self.g[:,i]=q[:,i]+self.a[:,i,:,None]*np.linalg.solve(self.p[:,i-1],self.g[:,i-1])
-            self.p[:,i]=self.g[:,i]+self.c[:,i,:,None]*eye
+        self._eliminate(q)
 
 
 def mass_field(tau,planck,absorption,scattering,*,column_mass,n_angle=4,wavelength_chunk_size=64,

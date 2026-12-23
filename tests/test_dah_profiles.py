@@ -144,3 +144,51 @@ def test_kurucz_mesh_keeps_no_coincident_frequency_nodes():
         frequency_hilbert_dispersion(wave, profile)
     kept_profile = np.where(kept < 4850.0 * (1.0 + 2.0e-15), 1.0, 2.0)[:, None]
     assert np.all(np.isfinite(frequency_hilbert_dispersion(kept, kept_profile)))
+
+
+def test_scalar_profile_of_the_area_quadrature_equals_the_array_profile():
+    from wd_spectra.kurucz_griem import _scalar_raw_profile, raw_profile
+
+    detuning = np.geomspace(1e4, 3e15, 400)
+    for temperature, electron_density in ((5e3, 1e8), (1.7e4, 1e14), (6e4, 1e19)):
+        for level in (3, 7, 12):
+            rest = 3.28984e15 * (0.25 - 1.0 / level**2)
+            scalar = _scalar_raw_profile(temperature, electron_density, level, rest)
+            np.testing.assert_allclose([scalar(d) for d in detuning],
+                                       raw_profile(detuning, temperature, electron_density, level, rest), rtol=1e-13)
+
+
+def test_compiled_translated_profile_equals_the_numpy_one(monkeypatch):
+    from wd_spectra import magnetic
+
+    if getattr(magnetic._rt, "add_interpolated_rows", None) is None:
+        pytest.skip("the C extension is not built")
+    rng = np.random.default_rng(5)
+    mesh = np.sort(rng.uniform(1_000.0, 9_000.0, 500))
+    template = magnetic.BalmerLineTemplate(mesh, rng.uniform(0.0, 1.0, (500, 7)), None)
+    wavelength = np.geomspace(300.0, 90_000.0, 2_001)
+    scale = rng.uniform(0.0, 3.0, (1, 7))
+    results = []
+    for rt in (magnetic._rt, None):
+        monkeypatch.setattr(magnetic, "_rt", rt)
+        output = np.ones((wavelength.size, 7))
+        for shift in (0.0, 2.0e14, -3.0e14):
+            magnetic._add_translated_profile(output, scale, template, wavelength, shift)
+        results.append(output)
+    # not bit for bit: a compiler that targets FMA rounds once per multiply-add
+    np.testing.assert_allclose(*results, rtol=1e-14)
+
+
+def test_compiled_humlicek_equals_the_numpy_one(monkeypatch):
+    from wd_spectra import _faddeeva as module
+
+    if getattr(module._rt, "humlicek_w4", None) is None:
+        pytest.skip("the C extension is not built")
+    x = np.concatenate([-np.geomspace(1e8, 1e-8, 300), [0.0], np.geomspace(1e-8, 1e8, 300)])[:, None]
+    y = np.concatenate([[0.0], np.geomspace(1e-10, 1e4, 40)])[None, :]
+    x, y = np.broadcast_arrays(x, y)
+    compiled = module.humlicek_w4(x, y)
+    monkeypatch.setattr(module, "_rt", None)
+    reference = module.humlicek_w4(x, y)
+    np.testing.assert_allclose(compiled.imag, reference.imag, rtol=1e-11)
+    np.testing.assert_allclose(compiled.real, reference.real, rtol=1e-11, atol=1e-15)

@@ -5,6 +5,11 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+try:
+    from . import _rt
+except ImportError:  # pragma: no cover - optional C extension
+    _rt = None
+
 
 def humlicek_w4(x: ArrayLike, y: ArrayLike) -> NDArray[np.complex128]:
     """Return ``w(x + i y) = exp(-z^2) erfc(-i z)`` for ``y >= 0``.
@@ -17,6 +22,11 @@ def humlicek_w4(x: ArrayLike, y: ArrayLike) -> NDArray[np.complex128]:
 
     x = np.asarray(x, dtype=np.float64)
     y = np.broadcast_to(np.asarray(y, dtype=np.float64), x.shape)
+    compiled = getattr(_rt, "humlicek_w4", None)
+    if compiled is not None:
+        w = np.empty(x.shape, dtype=np.complex128)
+        compiled(np.ravel(x), np.ravel(y), w.reshape(-1).view(np.float64).reshape(-1, 2))
+        return w
     t = y - 1j * x
     s = np.abs(x) + y
     w = np.empty(x.shape, dtype=np.complex128)

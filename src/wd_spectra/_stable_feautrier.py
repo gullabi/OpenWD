@@ -14,6 +14,11 @@ from __future__ import annotations
 import numpy as np
 from .radiative_transfer import RadiationField, angular_quadrature, _validate_inputs
 
+try:
+    from . import _rt
+except ImportError:  # pragma: no cover - optional C extension
+    _rt = None
+
 
 def _positive_surface_depth(tau):
     if np.any(tau[:, 0] <= 0):
@@ -47,11 +52,21 @@ class _DifferenceFactors:
         eye = np.eye(nr)
         q = np.broadcast_to(eye, (nw, nd + 1, nr, nr)).copy()
         q[:, 1:-1] -= scattering_fraction[:, :-1, None, None] * self.weight
+        self._eliminate(q)
+
+    def _eliminate(self, q):
+        """Forward elimination of the blocks ``q`` with the couplings ``a`` and ``c``."""
         self.g = np.empty_like(q)
         self.p = np.empty_like(q)
+        compiled = getattr(_rt, "feautrier_eliminate", None)
+        if compiled is not None:
+            if not compiled(q, self.a, self.c, self.g, self.p):
+                raise np.linalg.LinAlgError("Singular matrix")
+            return
+        eye = np.eye(q.shape[-1])
         self.g[:, 0] = q[:, 0]
         self.p[:, 0] = self.g[:, 0] + self.c[:, 0, :, None] * eye
-        for i in range(1, nd + 1):
+        for i in range(1, q.shape[1]):
             self.g[:, i] = q[:, i] + self.a[:, i, :, None] * np.linalg.solve(
                 self.p[:, i - 1], self.g[:, i - 1]
             )
@@ -67,6 +82,13 @@ class _DifferenceFactors:
         vector = rhs.ndim == 3
         reduced = rhs[..., None].copy() if vector else rhs.copy()
         nw, nd, nr, nk = reduced.shape
+        compiled = getattr(_rt, "feautrier_solve", None)
+        if compiled is not None and not reconstruct_intensity:
+            u = np.empty((nw, nd, nr, nk))
+            jump = np.empty((nw, nd - 1, nr, nk))
+            if not compiled(self.a, self.g, self.p, np.ascontiguousarray(reduced, dtype=float), u, jump):
+                raise np.linalg.LinAlgError("Singular matrix")
+            return (u[..., 0], jump[..., 0]) if vector else (u, jump)
         for i in range(1, nd):
             reduced[:, i] += self.a[:, i, :, None] * np.linalg.solve(
                 self.p[:, i - 1], reduced[:, i - 1]
@@ -230,6 +252,20 @@ def cancellation_safe_response(
         raise ValueError("wavelengths must match, be positive, and strictly increase")
     weights = np.diff(wave, prepend=wave[0], append=wave[-1])
     weights = 0.5 * (weights[:-1] + weights[1:])
+
+    def deliver(start, stop, local_mean):
+        if return_auxiliary_response:
+            mean_response[start:stop] = local_mean
+            sr = fraction[start:stop, :, None] * local_mean
+            sr[:, np.arange(nd), np.arange(nd)] += np.asarray(direct_source_derivative)[
+                start:stop
+            ]
+            source_response[start:stop] = sr
+        if mean_response_consumer is not None:
+            local_mean.flags.writeable = False
+            mean_response_consumer(start, stop, local_mean)
+
+    compiled = getattr(_rt, "feautrier_tangent", None)
     for start in range(0, nw, wavelength_chunk_size):
         stop = min(nw, start + wavelength_chunk_size)
         nc = stop - start
@@ -241,6 +277,19 @@ def cancellation_safe_response(
         rhs[:, 1:] = source[start:stop, :, None]
         _, jumps = scalar.solve(rhs)
         coupled = _DifferenceFactors(local_tau, fraction[start:stop], n_angle)
+        if compiled is not None:
+            local_mean = np.empty((nc, nd, nd))
+            if not compiled(
+                *(np.ascontiguousarray(x, dtype=float) for x in (
+                    coupled.h, coupled.a, coupled.c, coupled.g, coupled.p, jumps,
+                    mass_opacity_derivative[start:stop], direct_source_derivative[start:stop],
+                    planck_derivative[start:stop, -1], weights[start:stop], mass,
+                    coupled.mu, coupled.weight,
+                )), local_mean, integrated,
+            ):
+                raise np.linalg.LinAlgError("Singular matrix")
+            deliver(start, stop, local_mean)
+            continue
         dh = np.zeros((nc, nd, nd))
         dk = np.asarray(mass_opacity_derivative)[start:stop]
         dh[:, 0, 0] = mass[0] * dk[:, 0]
@@ -272,16 +321,7 @@ def cancellation_safe_response(
         )
         response, jump_response = coupled.solve(tangent_rhs)
         local_mean = np.einsum("wdrk,r->wdk", response[:, 1:], coupled.weight)
-        if return_auxiliary_response:
-            mean_response[start:stop] = local_mean
-            sr = fraction[start:stop, :, None] * local_mean
-            sr[:, np.arange(nd), np.arange(nd)] += np.asarray(direct_source_derivative)[
-                start:stop
-            ]
-            source_response[start:stop] = sr
-        if mean_response_consumer is not None:
-            local_mean.flags.writeable = False
-            mean_response_consumer(start, stop, local_mean)
+        deliver(start, stop, local_mean)
         local_flux = np.einsum(
             "wdrk,r->wdk",
             jump_response / h[:, :, None, None]

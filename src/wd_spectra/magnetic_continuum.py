@@ -789,46 +789,63 @@ def magnetized_free_electron_manifolds(
     free--free Gaunt factor are not included.
     """
 
-    from .opacity import electron_scattering_mass_coefficient
-
-    wavelength = np.asarray(wavelength_angstrom, dtype=np.float64)
-    field = float(field_strength_megagauss)
-    cosine = abs(float(field_ray_cosine))
-    free_free = hydrogen_free_free_mass_absorption_coefficient(atmosphere, wavelength)
-    thomson = np.broadcast_to(
-        electron_scattering_mass_coefficient(atmosphere)[np.newaxis, :], free_free.shape
-    )
-    omega = 2.0 * PI * LIGHT_SPEED / (wavelength[:, np.newaxis] * 1.0e-8)
-    radiative = 2.0 * ELEMENTARY_CHARGE_ESU**2 * omega**2 / (
-        3.0 * ELECTRON_MASS * LIGHT_SPEED**3
-    )
-    collision = radiative * free_free / np.maximum(thomson, np.finfo(float).tiny)
-    damping = collision + radiative
-    cyclotron = ELEMENTARY_CHARGE_ESU * field * 1.0e6 / (ELECTRON_MASS * LIGHT_SPEED)
-    numerator = omega**2 + damping**2
+    drude = _FreeElectronDrude(atmosphere, wavelength_angstrom, field_strength_megagauss)
+    free_free, thomson, damping = drude.free_free, drude.thomson, drude.damping
     total = free_free + thomson
     absorption, scattering, dispersion = [], [], []
     for q in (-1, 0, 1):
-        detuning = omega - q * cyclotron
-        if q == 1 and field > 0.0:
-            doppler = (
-                cyclotron
-                * np.sqrt(BOLTZMANN * atmosphere.temperature[np.newaxis, :] / (ELECTRON_MASS * LIGHT_SPEED**2))
-                * cosine
-            ) * np.ones_like(omega)
-            profile, phase = _complex_voigt_profile_per_angular_frequency(
-                -detuning, doppler, damping
-            )
-            factor = numerator * PI / damping * profile
-            phase_factor = numerator * PI / damping * phase
+        if q == 1 and drude.cyclotron > 0.0:
+            factor, phase = drude.resonance(abs(float(field_ray_cosine)))
+            phase_factor = drude.numerator * PI / damping * phase
         else:
-            lorentz = detuning**2 + damping**2
-            factor = numerator / lorentz
-            phase_factor = numerator / damping * (-detuning) / lorentz
+            detuning, lorentz, factor = drude.lorentzian(q)
+            phase_factor = drude.numerator / damping * (-detuning) / lorentz
         absorption.append(free_free * factor)
         scattering.append(thomson * factor)
         dispersion.append(total * phase_factor)
     return FreeElectronManifolds(tuple(absorption), tuple(scattering), tuple(dispersion))
+
+
+class _FreeElectronDrude:
+    """Angle-independent terms of :func:`magnetized_free_electron_manifolds`."""
+
+    def __init__(self, atmosphere, wavelength_angstrom, field_strength_megagauss):
+        from .opacity import electron_scattering_mass_coefficient
+
+        wavelength = np.asarray(wavelength_angstrom, dtype=np.float64)
+        self.temperature = atmosphere.temperature
+        self.free_free = hydrogen_free_free_mass_absorption_coefficient(atmosphere, wavelength)
+        self.thomson = np.broadcast_to(
+            electron_scattering_mass_coefficient(atmosphere)[np.newaxis, :], self.free_free.shape
+        )
+        self.omega = 2.0 * PI * LIGHT_SPEED / (wavelength[:, np.newaxis] * 1.0e-8)
+        radiative = 2.0 * ELEMENTARY_CHARGE_ESU**2 * self.omega**2 / (
+            3.0 * ELECTRON_MASS * LIGHT_SPEED**3
+        )
+        collision = radiative * self.free_free / np.maximum(self.thomson, np.finfo(float).tiny)
+        self.damping = collision + radiative
+        self.cyclotron = (
+            ELEMENTARY_CHARGE_ESU * float(field_strength_megagauss) * 1.0e6 / (ELECTRON_MASS * LIGHT_SPEED)
+        )
+        self.numerator = self.omega**2 + self.damping**2
+
+    def lorentzian(self, q):
+        """Detuning, denominator and response factor of a mode far from resonance."""
+        detuning = self.omega - q * self.cyclotron
+        lorentz = detuning**2 + self.damping**2
+        return detuning, lorentz, self.numerator / lorentz
+
+    def resonance(self, cosine):
+        """Response factor and Voigt dispersion of the Doppler-broadened q=+1 mode."""
+        doppler = (
+            self.cyclotron
+            * np.sqrt(BOLTZMANN * self.temperature[np.newaxis, :] / (ELECTRON_MASS * LIGHT_SPEED**2))
+            * cosine
+        ) * np.ones_like(self.omega)
+        profile, phase = _complex_voigt_profile_per_angular_frequency(
+            -(self.omega - self.cyclotron), doppler, self.damping
+        )
+        return self.numerator * PI / self.damping * profile, phase
 
 
 def isotropic_free_electron_opacity(
@@ -847,20 +864,15 @@ def isotropic_free_electron_opacity(
     nodes, weights = np.polynomial.legendre.leggauss(int(angular_quadrature_order))
     cosines = 0.5 * (nodes + 1.0)
     weights = 0.5 * weights
-    absorption = scattering = 0.0
+    drude = _FreeElectronDrude(atmosphere, wavelength_angstrom, field_strength_megagauss)
+    minus, pi_ = drude.lorentzian(-1)[2], drude.lorentzian(0)[2]
+    # Every mode has absorption = free-free * factor and scattering = Thomson * factor.
+    factor = 0.0
     for cosine, weight in zip(cosines, weights):
-        manifolds = magnetized_free_electron_manifolds(
-            atmosphere, wavelength_angstrom, field_strength_megagauss, cosine
-        )
+        plus = drude.resonance(cosine)[0] if drude.cyclotron > 0.0 else drude.lorentzian(1)[2]
         c2 = cosine**2
-        for store, triple in (("a", manifolds.absorption), ("s", manifolds.scattering)):
-            minus, pi_, plus = triple
-            eta = 0.5 * pi_ * (1.0 - c2) + 0.25 * (minus + plus) * (1.0 + c2)
-            if store == "a":
-                absorption = absorption + weight * eta
-            else:
-                scattering = scattering + weight * eta
-    return np.asarray(absorption), np.asarray(scattering)
+        factor = factor + weight * (0.5 * pi_ * (1.0 - c2) + 0.25 * (minus + plus) * (1.0 + c2))
+    return drude.free_free * factor, drude.thomson * factor
 
 
 def _humlicek_complex_probability(argument: ArrayLike) -> NDArray[np.complex128]:
