@@ -158,7 +158,7 @@ def test_scalar_profile_of_the_area_quadrature_equals_the_array_profile():
                                        raw_profile(detuning, temperature, electron_density, level, rest), rtol=1e-13)
 
 
-def test_compiled_translated_profile_is_bit_identical(monkeypatch):
+def test_compiled_translated_profile_equals_the_numpy_one(monkeypatch):
     from wd_spectra import magnetic
 
     if getattr(magnetic._rt, "add_interpolated_rows", None) is None:
@@ -175,7 +175,8 @@ def test_compiled_translated_profile_is_bit_identical(monkeypatch):
         for shift in (0.0, 2.0e14, -3.0e14):
             magnetic._add_translated_profile(output, scale, template, wavelength, shift)
         results.append(output)
-    np.testing.assert_array_equal(*results)
+    # not bit for bit: a compiler that targets FMA rounds once per multiply-add
+    np.testing.assert_allclose(*results, rtol=1e-14)
 
 
 def test_compiled_humlicek_equals_the_numpy_one(monkeypatch):
