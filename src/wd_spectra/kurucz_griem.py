@@ -145,17 +145,20 @@ def profile_area(temperature, electron_density, upper_level, rest_frequency):
 
 
 def _distinct_frequency_nodes(wavelength):
-    """Drop increasing-wavelength nodes within 64 ulp in frequency of their neighbor.
+    """Drop increasing-wavelength nodes within 256 ulp in frequency of their neighbor.
 
     The per-depth meshes of nearly equal electron densities can coincide to
     rounding. The approximation is discontinuous at beta=20, so coincident
     nodes straddling another depth's jump would carry different values at one
     frequency, which a piecewise-linear profile (and its Hilbert partner)
     cannot represent. Distinct nodes keep the jump as a steep segment.
+    The limit is wider than the 64 ulp of ``frequency_hilbert_dispersion``,
+    whose frequencies are rounded differently: at an equal limit, a pair close
+    to it can pass here and be rejected there.
     """
     frequency = LIGHT_SPEED / (wavelength * 1e-8)
     keep = np.ones(wavelength.size, dtype=bool)
-    keep[1:] = -np.diff(frequency) > 64 * np.finfo(np.float64).eps * frequency[:-1]
+    keep[1:] = -np.diff(frequency) > 256 * np.finfo(np.float64).eps * frequency[:-1]
     return wavelength[keep]
 
 

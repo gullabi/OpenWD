@@ -125,6 +125,19 @@ def test_public_default_and_paper_prescription_are_explicit():
     assert replace(full, polarized_transfer="scalar-stokes-i") == paper
 
 
+def test_kurucz_mesh_nodes_near_the_coincidence_limit_pass_the_dispersion_check():
+    # The transform tests for coincident nodes with frequencies rounded in other
+    # units. Pairs about 64 ulp apart that the mesh keeps must pass that test too.
+    from wd_spectra.kurucz_griem import _distinct_frequency_nodes
+    from wd_spectra.magnetic import frequency_hilbert_dispersion
+
+    base = np.linspace(3000.0, 9000.0, 1001)
+    for ulps in range(60, 70):
+        kept = _distinct_frequency_nodes(np.sort(np.concatenate((base, base * (1.0 + ulps * np.finfo(float).eps)))))
+        jumps = (np.arange(kept.size) % 2.0)[:, None]
+        assert np.all(np.isfinite(frequency_hilbert_dispersion(kept, jumps)))
+
+
 def test_kurucz_mesh_keeps_no_coincident_frequency_nodes():
     # Per-depth meshes of nearly equal electron density coincide to rounding;
     # straddling the beta=20 jump they would carry two values at one frequency,
