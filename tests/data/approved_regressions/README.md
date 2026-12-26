@@ -166,6 +166,17 @@ hydrogen defaults. Their manifests record the source certificates.
 `research/capture_montreal_h_radius_cold_controls.py` wrote them; neither is
 run by tests or CI.
 
+On 2026-12-26 the centred-motion mass ratio M_perp/M (Vera-Rueda & Rohrmann
+2020, Eq. 23) was limited to n <= 5; above, where the second-order formula
+diverges near level crossings, the weight is 1. All eight `dah-default-*`
+controls were re-synthesized on their unchanged frozen structures and
+wavelength grids, after the previous code reproduced each previous control to
+1.3e-8. Largest flux changes: 2.9% (`j2247+1456`, 3684 A), 1.1%
+(`j1351+5419`, 5422 A), 0.06% (`j1018+0111`), at most 5e-5 for the other five;
+the integrated flux changes by +0.55%, +0.25% and less than 0.01%.
+`dah-cyclotron-off-300mg` was re-synthesized the same way (at most 2e-5). The
+`dah-paper-*` controls do not use centred motion and are retained byte for byte.
+
 An intentional physics change that moves a spectrum needs an explicit
 physics/numerics review and user approval, not just a failing test. Replace
 the affected files in `current/` with spectra synthesized on the same frozen
