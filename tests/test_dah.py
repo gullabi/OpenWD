@@ -240,7 +240,7 @@ def test_stationary_rwa_uses_boltzmann_substate_populations(atmosphere, energies
 def test_centered_mass_ratio_stays_finite_near_level_crossings(energies):
     # Second-order masses diverge above n = 5 where neighbouring levels cross
     # (6h-4 at 435 MG: 46; 8d-2 at 560 MG: 8083). Every shell of the
-    # bound-free opacity must stay close to the mass of an atom at rest.
+    # bound-free opacity must stay close to the ordinary mass.
     from wd_spectra.magnetic_eos import centered_transverse_mass_ratio
 
     ratio = [centered_transverse_mass_ratio(energies, n, l, m, field)

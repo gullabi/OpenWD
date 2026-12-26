@@ -189,8 +189,8 @@ def centered_transverse_mass_ratio(
 ) -> float:
     """Return ``M_perp/M`` from Vera-Rueda & Rohrmann (2020), Eq. 23.
 
-    Unity, the value for an atom at rest, above n = 5, where the second-order
-    expression fails.
+    Unity, the mass without motional coupling, above n = 5, where the
+    second-order expression fails.
     """
 
     field = float(field_strength_megagauss)
