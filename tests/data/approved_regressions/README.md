@@ -176,6 +176,8 @@ wavelength grids, after the previous code reproduced each previous control to
 the integrated flux changes by +0.55%, +0.25% and less than 0.01%.
 `dah-cyclotron-off-300mg` was re-synthesized the same way (at most 2e-5). The
 `dah-paper-*` controls do not use centred motion and are retained byte for byte.
+`research/capture_centered_mass_controls.py` wrote them;
+[Provenance](centered_mass_2026_12_26.json) records the hashes and changes.
 
 An intentional physics change that moves a spectrum needs an explicit
 physics/numerics review and user approval, not just a failing test. Replace
