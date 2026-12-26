@@ -54,6 +54,12 @@ from .magnetic_atomic import (
 )
 
 
+# Eq. 24 of Vera-Rueda & Rohrmann (2020) limits the second-order mass to states
+# whose motional energy shift is small against the spacing to m +- 1. At 14 kK
+# and 20-800 MG about half of the states with n >= 6 violate it, and near level
+# crossings M_perp/M diverges (8083 at n = 8).
+_MAXIMUM_CENTERED_MASS_LEVEL = 5
+
 # H2db energies are in units of the infinite-mass Rydberg; the ordinary EOS,
 # line centers and continua all use the reduced-mass hydrogen value.
 _RYDBERG_ENERGY_ERG = HYDROGEN_IONIZATION_ENERGY
@@ -181,12 +187,16 @@ def centered_transverse_mass_ratio(
     magnetic_quantum_number: int,
     field_strength_megagauss: float,
 ) -> float:
-    """Return ``M_perp/M`` from Vera-Rueda & Rohrmann (2020), Eq. 23."""
+    """Return ``M_perp/M`` from Vera-Rueda & Rohrmann (2020), Eq. 23.
+
+    Unity, the value for an atom at rest, above n = 5, where the second-order
+    expression fails.
+    """
 
     field = float(field_strength_megagauss)
-    if field == 0.0:
-        return 1.0
     principal = int(principal_quantum_number)
+    if field == 0.0 or principal > _MAXIMUM_CENTERED_MASS_LEVEL:
+        return 1.0
     orbital = int(orbital_quantum_number)
     magnetic = int(magnetic_quantum_number)
     longitudinal = _longitudinal_quantum_number(
@@ -226,8 +236,8 @@ def centered_transverse_mass_ratio(
     ratio = 1.0 / (1.0 - alpha)
     # The perturbation expansion itself has failed if it predicts a negative
     # mass.  Such a state should be treated by a non-perturbative energy curve;
-    # the present implementation is deliberately restricted to n<=5, where
-    # this guard is not reached over the magnetic-white-dwarf field range.
+    # for n<=5 this guard is not reached over the magnetic-white-dwarf field
+    # range.
     return float(ratio) if np.isfinite(ratio) and ratio > 0.0 else 1.0
 
 

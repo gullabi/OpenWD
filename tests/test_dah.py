@@ -237,6 +237,17 @@ def test_stationary_rwa_uses_boltzmann_substate_populations(atmosphere, energies
     assert np.max(np.abs(moving[absorbing] / actual[absorbing] - 1)) > 1e-6
 
 
+def test_centered_mass_ratio_stays_finite_near_level_crossings(energies):
+    # Second-order masses diverge above n = 5 where neighbouring levels cross
+    # (6h-4 at 435 MG: 46; 8d-2 at 560 MG: 8083). Every shell of the
+    # bound-free opacity must stay close to the mass of an atom at rest.
+    from wd_spectra.magnetic_eos import centered_transverse_mass_ratio
+
+    ratio = [centered_transverse_mass_ratio(energies, n, l, m, field)
+             for field in (435., 560.) for n in range(1, 9) for l in range(n) for m in range(-l, l + 1)]
+    assert 0.99 < min(ratio) and max(ratio) < 1.6
+
+
 def test_crossing_dipole_uses_the_h2db_regime_in_every_cell(monkeypatch, atmosphere, transitions):
     import wd_spectra.models.dah as dah
     from wd_spectra.spectrum import Spectrum
