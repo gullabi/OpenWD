@@ -25,7 +25,8 @@ from wd_spectra.models.common import AtmosphereConvergenceWarning, ModelData
 from wd_spectra.models.dah import compute_dah, dah_surface_cells
 from wd_spectra.opacity import electron_scattering_mass_coefficient
 
-# Stokes I and V with the option off, written by fork main 3b71c0e before the option existed.
+# Stokes I and V with the option off, first written by fork main 3b71c0e before the option existed;
+# re-synthesized 2026-12-26 with the centred-motion mass limited to n <= 5 (at most 2e-5).
 OFF_REFERENCE = Path(__file__).parent / "data/approved_regressions/current/dah-cyclotron-off-300mg.npz"
 
 
