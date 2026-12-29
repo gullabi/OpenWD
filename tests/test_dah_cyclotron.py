@@ -3,17 +3,19 @@
 The opacity checks are those of the original implementation (upstream tests/test_dah.py before PR 61).
 """
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.special import ive, ivp, wofz
 
 from wd_spectra import DAHConfig, magnetic_continuum
 from wd_spectra._compat import trapezoid
 from wd_spectra.atmosphere import gray_hydrogen_atmosphere
 from wd_spectra.constants import BOLTZMANN, ELECTRON_MASS, ELEMENTARY_CHARGE_ESU, LIGHT_SPEED, PI
 from wd_spectra.magnetic import (
-    MagneticPhysics, synthesize_magnetic_hydrogen_spectrum, uniform_field_surface_cells,
+    MagneticPhysics, PolarizedOpacity, synthesize_magnetic_hydrogen_spectrum, uniform_field_surface_cells,
 )
 from wd_spectra.magnetic_atomic import read_h2db_energy_database, read_h2db_transition_database
 from wd_spectra.magnetic_continuum import (
@@ -80,6 +82,106 @@ def test_cyclotron_dispersion_has_the_line_sign_convention(atmosphere):
     assert dispersion[np.searchsorted(grid, center * 0.997), 12] < 0.0
 
 
+def _hot_plasma_mode_absorption(w, cosine, nu, thermal):
+    """Absorption of the two modes, weaker first: Pavlov, Mitrofanov & Shibanov (1980), Eqs. (3)-(5).
+
+    Units: cyclotron frequency = 1, (plasma frequency / w)^2 = 1; ``thermal`` = sqrt(2 kT / m c^2).
+    """
+    sine, root_pi = np.sqrt(1.0 - cosine**2), np.sqrt(PI)
+    x, width = (thermal * w * sine) ** 2 / 2.0, thermal * cosine
+    xx = yy = zz = xy = xz = yz = 0.0
+    for n in range(-3, 4):
+        bessel = ive(n, x)
+        slope = ivp(n, x) * np.exp(-x) - bessel
+        z = (w - n + 1j * nu) / (w * width)
+        faddeeva = wofz(z)
+        g = 1.0 + 1j * root_pi * z * faddeeva
+        xx += 1j * root_pi / width * n * n * bessel / x * faddeeva
+        yy += 1j * root_pi / width * (n * n * bessel / x - 2.0 * x * slope) * faddeeva
+        xy += root_pi / width * n * slope * faddeeva
+        xz += w * sine / cosine * n * bessel / x * g
+        yz += 1j * w * sine / cosine * slope * g
+        zz += 2.0 / width * bessel * z * g
+    along_ray = xx * cosine**2 - 2.0 * xz * sine * cosine + zz * sine**2
+    mean, half = (yy + along_ray) / 4.0, (yy - along_ray) / 4.0
+    root = np.sqrt(half**2 + (0.5j * (xy * cosine + yz * sine)) ** 2)
+    return sorted([2.0 * (mean + root).imag, 2.0 * (mean - root).imag])
+
+
+def _mode_absorption(manifolds, atmosphere, wavelength, field, cosine, depth):
+    """The same quantity from the package's (minus, pi, plus) coefficients at one depth."""
+    omega = 2.0 * PI * LIGHT_SPEED / (wavelength * 1e-8)
+    omega_c = ELEMENTARY_CHARGE_ESU * field * 1e6 / (ELECTRON_MASS * LIGHT_SPEED)
+    thomson = electron_scattering_mass_coefficient(atmosphere)[depth]
+    free_free = hydrogen_free_free_mass_absorption_coefficient(atmosphere, wavelength)[:, depth]
+    damping = 2.0 * ELEMENTARY_CHARGE_ESU**2 * omega**2 / (3.0 * ELECTRON_MASS * LIGHT_SPEED**3) * (
+        1.0 + free_free / thomson
+    )
+    unit = (omega**2 + damping**2) / damping / omega_c
+    minus, pi_, plus = (
+        -(d[:, depth] / (thomson + free_free) + 1j * s[:, depth] / thomson) / unit
+        for s, d in zip(manifolds.scattering, manifolds.dispersion)
+    )
+    xx = cosine**2 * (minus + plus) / 2.0 + (1.0 - cosine**2) * pi_
+    yy, xy = (minus + plus) / 2.0, cosine * (plus - minus) / 2.0
+    modes = [np.linalg.eigvals([[a, -1j * c], [1j * c, b]]).imag for a, b, c in zip(xx, yy, xy)]
+    return np.sort(-(omega / omega_c)[:, None] * np.array(modes), axis=1), omega / omega_c, damping / omega_c
+
+
+@pytest.mark.parametrize("angle", [15.0, 29.0, 60.0, 76.0])
+@pytest.mark.parametrize("depth", [0, 8])
+def test_moving_electrons_reproduce_the_hot_plasma_modes(atmosphere, angle, depth):
+    field, cosine = 200.0, np.cos(np.deg2rad(angle))
+    omega_c = ELEMENTARY_CHARGE_ESU * field * 1e6 / (ELECTRON_MASS * LIGHT_SPEED)
+    thermal = np.sqrt(2.0 * BOLTZMANN * atmosphere.temperature[depth] / (ELECTRON_MASS * LIGHT_SPEED**2))
+    doppler_widths = np.array([2.0, 1.0, 0.0, -1.0, -2.0])
+    wavelength = 2.0 * PI * LIGHT_SPEED / omega_c * 1e8 / (1.0 + doppler_widths * thermal / np.sqrt(2.0) * cosine)
+    modes = {}
+    for moving in (False, True):
+        manifolds = magnetized_free_electron_manifolds(
+            atmosphere, wavelength, field, cosine, moving_electrons=moving
+        )
+        modes[moving], omega, damping = _mode_absorption(manifolds, atmosphere, wavelength, field, cosine, depth)
+    published = np.array([
+        _hot_plasma_mode_absorption(w, cosine, nu, thermal) for w, nu in zip(omega, damping)
+    ])
+    np.testing.assert_allclose(modes[True], published, rtol=0.02)
+    if depth == 0 and angle > 20.0:
+        # Few collisions and no off-resonance floor: at rest, the weaker mode misses this factor at the line centre.
+        factor = ((1.0 + 2.0 * cosine**2) / cosine**2) ** 2
+        assert published[2, 0] / modes[False][2, 0] == pytest.approx(factor, rel=0.03)
+
+
+def test_moving_electrons_keep_the_limits_and_a_positive_absorption(atmosphere):
+    center = 2.0 * PI * LIGHT_SPEED / (ELEMENTARY_CHARGE_ESU * 200e6 / (ELECTRON_MASS * LIGHT_SPEED)) * 1e8
+    wavelength = center * np.linspace(0.9, 1.1, 2001)
+    for cosine in (0.0, 1e-4, 0.05, 0.5, 0.97, 1.0):
+        rest, moving = (
+            magnetized_free_electron_manifolds(atmosphere, wavelength, 200.0, cosine, moving_electrons=option)
+            for option in (False, True)
+        )
+        eta_i, eta_q, eta_v = PolarizedOpacity(*moving.scattering).stokes(cosine)
+        assert np.all(eta_i >= np.hypot(eta_q, eta_v) * (1.0 - 1e-12))
+        # Aberration changes the polarization; the total opacity moves by the order of v/c.
+        np.testing.assert_allclose(eta_i, PolarizedOpacity(*rest.scattering).stokes(cosine)[0], rtol=0.01)
+        if cosine == 1.0:  # along the field there is no aberration
+            for before, after in zip(rest.scattering[::2], moving.scattering[::2]):
+                np.testing.assert_allclose(after, before, rtol=1e-10)
+    # Without a field, and far from the resonance, nothing changes.
+    for field, grid in ((0.0, wavelength), (0.1, np.array([500.0, 6000.0]))):
+        rest, moving = (
+            magnetized_free_electron_manifolds(atmosphere, grid, field, 0.5, moving_electrons=option)
+            for option in (False, True)
+        )
+        for before, after in zip(rest.scattering, moving.scattering):
+            np.testing.assert_allclose(after, before, rtol=1e-4)
+
+
+def test_moving_electrons_need_the_cyclotron_option():
+    with pytest.raises(ValueError, match="requires include_cyclotron_absorption"):
+        compute_dah(DAHConfig(magnetic_field_megagauss=200.0, include_cyclotron_electron_motion=True))
+
+
 def test_option_off_is_unchanged_and_on_changes_the_polarization():
     data = ModelData.default().h2db_balmer_subset
     atmosphere = gray_hydrogen_atmosphere(17_000.0, 8.0, n_depth=24, correlated_microfields=True)
@@ -126,7 +228,7 @@ def test_polarized_synthesis_resolves_cyclotron_doppler_core(monkeypatch):
     offset = np.linspace(-3.0, 3.0, 49)
     wavelength = center + sigma * offset
 
-    def circular_polarization():
+    def circular_polarization(config=config):
         with pytest.warns(AtmosphereConvergenceWarning):
             result = compute_dah(
                 config, wavelength, initial_atmosphere=atmosphere, relax_atmosphere=False,
@@ -135,6 +237,9 @@ def test_polarized_synthesis_resolves_cyclotron_doppler_core(monkeypatch):
         return result.spectrum.surface_flux_v_lambda / result.spectrum.surface_flux_lambda
 
     broadened = circular_polarization()
+    moving = circular_polarization(replace(config, include_cyclotron_electron_motion=True))
+    # V/I is small here (gray model, core formed in its isothermal top) but clearly not the same.
+    assert np.max(np.abs(moving / broadened - 1.0)) > 0.1
     voigt = magnetic_continuum._complex_voigt_profile_per_angular_frequency
 
     def lorentz_profile(frequency_offset, gaussian_sigma, lorentz_hwhm):

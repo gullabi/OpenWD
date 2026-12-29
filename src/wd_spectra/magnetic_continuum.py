@@ -8,7 +8,8 @@ atmosphere's own (field-dependent) shell populations.  Free electrons in a
 field (opt-in, include_cyclotron_absorption): the cold magneto-ionic
 free-free absorption, Thomson scattering and dispersion per circular mode with
 a Doppler-broadened cyclotron resonance (Pavlov & Panov 1976; Potekhin &
-Chabrier 2003), restored from OpenWD 4e73b43 (removed upstream in fb0b231).
+Chabrier 2003), restored from OpenWD 4e73b43 (removed upstream in fb0b231);
+opt-in, with the polarization that electrons moving along the field absorb.
 """
 
 from __future__ import annotations
@@ -761,11 +762,56 @@ def hydrogen_free_free_mass_absorption_coefficient(
     return per_cm / atmosphere.mass_density[np.newaxis, :]
 
 
+def _add_moving_electrons(
+    temperature: FloatArray,
+    omega: FloatArray,
+    cyclotron: float,
+    cosine: float,
+    damping: FloatArray,
+    responses: list[NDArray[np.complex128]],
+) -> list[NDArray[np.complex128]]:
+    """Give the cyclotron resonance the polarization that moving electrons absorb.
+
+    An electron with velocity ``b c`` along the field sees a ray at the angle
+    ``cos' = cos - b sin^2`` (aberration, first order in ``b``), so its
+    transverse absorption vector is ``(cos - b sin^2, i)/sqrt(2)`` instead of
+    ``(cos, i)/sqrt(2)``.  Averaged over a Maxwellian ``f(b)`` of dispersion
+    ``s = sqrt(kT/m c^2)``, with ``D = w - w_c + i G``, the resonance needs
+
+    ``X_k = integral f b^k / (D - w_c b cos) db``:  ``X_0`` is the Voigt
+    response, ``X_1 = w_c cos Y``, ``X_2 = D Y``, ``Y = (D X_0 - 1)/(w_c cos)^2``.
+
+    The transverse tensor then changes as if the ``pi`` mode changed by
+    ``(sin^2 X_2 - 2 cos X_1)/2``, the ``plus`` mode by ``-sin^2 X_1/(2 cos)``
+    and the ``minus`` mode by the opposite.  ``responses`` are the complex
+    (minus, pi, plus) responses ``X_0``.  This is the resonance of the
+    hot-plasma dielectric tensor of Pavlov, Mitrofanov & Shibanov (1980,
+    Ap&SS 73, 63, Eqs. 3-5) to first order in ``b`` along the field.  Not
+    included: the relativistic mass, which matters within about ``s`` of 90
+    degrees, and motion across the field (order ``b^2``).
+    """
+
+    detuning = omega - cyclotron + 1j * damping
+    velocity_squared = BOLTZMANN * temperature[np.newaxis, :] / (ELECTRON_MASS * LIGHT_SPEED**2)
+    # D X_0 - 1 cancels in the wings: above seven Doppler widths use its series.
+    ratio = velocity_squared * (cyclotron * cosine / detuning) ** 2
+    moment = velocity_squared / detuning**2 * (1.0 + ratio * (3.0 + ratio * (15.0 + ratio * 105.0)))
+    core = np.abs(ratio) > 0.02
+    moment[core] = (detuning * responses[2] - 1.0)[core] / (cyclotron * cosine) ** 2
+    sine_squared = 1.0 - cosine**2
+    pi_change = (0.5 * sine_squared * detuning - cosine**2 * cyclotron) * moment
+    plus_change = -0.5 * sine_squared * cyclotron * moment
+    minus, pi_, plus = responses
+    return [minus - plus_change, pi_ + pi_change, plus + plus_change]
+
+
 def magnetized_free_electron_manifolds(
     atmosphere: Atmosphere,
     wavelength_angstrom: ArrayLike,
     field_strength_megagauss: float,
     field_ray_cosine: float,
+    *,
+    moving_electrons: bool = False,
 ) -> FreeElectronManifolds:
     """Free-electron absorption, scattering and dispersion in a field.
 
@@ -786,7 +832,10 @@ def magnetized_free_electron_manifolds(
     falls as ``w_c / w^2``.  The co-rotating resonance is Doppler broadened
     (``sigma = w_c sqrt(kT/m c^2) |cos|``) with a Voigt profile; the other
     modes are far from resonance.  Quantizing-field corrections to the
-    free--free Gaunt factor are not included.
+    free--free Gaunt factor are not included.  ``moving_electrons`` adds the
+    change of polarization that comes with the Doppler shift
+    (:func:`_add_moving_electrons`); without it every electron absorbs the
+    polarization of one at rest.
     """
 
     from .opacity import electron_scattering_mass_coefficient
@@ -828,6 +877,17 @@ def magnetized_free_electron_manifolds(
         absorption.append(free_free * factor)
         scattering.append(thomson * factor)
         dispersion.append(total * phase_factor)
+    if moving_electrons and field_strength_megagauss > 0.0:
+        omega = 2.0 * PI * LIGHT_SPEED / (np.asarray(wavelength_angstrom)[:, np.newaxis] * 1.0e-8)
+        cyclotron = ELEMENTARY_CHARGE_ESU * field_strength_megagauss * 1.0e6 / (ELECTRON_MASS * LIGHT_SPEED)
+        unit = (omega**2 + damping**2) / damping
+        responses = _add_moving_electrons(
+            atmosphere.temperature, omega, cyclotron, abs(float(field_ray_cosine)), damping,
+            [-(d / total + 1j * s / thomson) / unit for s, d in zip(scattering, dispersion)],
+        )
+        absorption = [-free_free * unit * response.imag for response in responses]
+        scattering = [-thomson * unit * response.imag for response in responses]
+        dispersion = [-total * unit * response.real for response in responses]
     return FreeElectronManifolds(tuple(absorption), tuple(scattering), tuple(dispersion))
 
 

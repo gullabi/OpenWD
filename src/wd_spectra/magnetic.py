@@ -1562,6 +1562,8 @@ class MagneticPhysics:
     paschen_brackett_transitions: dict[tuple[int, int], tuple[H2dbTransition, ...]] | None = None
     # Magneto-ionic free electrons with the cyclotron resonance (synthesis only; opt-in).
     include_cyclotron_absorption: bool = False
+    # The polarization absorbed by electrons moving along the field, in that resonance.
+    include_cyclotron_electron_motion: bool = False
 
     def regime(self, maximum_field_megagauss: float) -> str:
         if self.line_regime is not None:
@@ -1897,7 +1899,10 @@ def synthesize_magnetic_hydrogen_spectrum(
             include_cyclotron,
         ) = field_cache[field]
         if include_cyclotron:
-            free = magnetized_free_electron_manifolds(local, wavelength, field, cosine)
+            free = magnetized_free_electron_manifolds(
+                local, wavelength, field, cosine,
+                moving_electrons=physics.include_cyclotron_electron_motion,
+            )
         for variant, (polarized_opacity, dispersion, mean_intensity) in enumerate(variants):
             eta_i, eta_q, eta_v = polarized_opacity.stokes(cosine)
             eta_i = eta_i + unpolarized
@@ -1996,6 +2001,7 @@ def synthesize_magnetic_hydrogen_spectrum(
                 "magneto-ionic free-free absorption, Thomson scattering and "
                 "dispersion per circular mode, Doppler-broadened cyclotron "
                 "resonance"
+                + (" with moving-electron polarization" if physics.include_cyclotron_electron_motion else "")
                 if physics.include_cyclotron_absorption
                 else "zero-field free-free and Thomson scattering"
             ),

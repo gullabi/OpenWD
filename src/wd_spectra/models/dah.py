@@ -119,9 +119,13 @@ class DAHConfig:
     # Magneto-ionic free electrons with the cyclotron resonance, in the synthesis only (opt-in;
     # restored from 4e73b43 without its mean-field structure).
     include_cyclotron_absorption: bool = False
+    # The polarization absorbed by electrons moving along the field, in the cyclotron resonance (opt-in).
+    include_cyclotron_electron_motion: bool = False
 
 
 def _validate_transfer_config(config: DAHConfig, *, custom_surface_cells: bool = False) -> None:
+    if config.include_cyclotron_electron_motion and not config.include_cyclotron_absorption:
+        raise ValueError("include_cyclotron_electron_motion requires include_cyclotron_absorption=True")
     if not np.isfinite(config.sky_position_angle_deg):
         raise ValueError("sky_position_angle_deg must be finite")
     if config.sky_position_angle_deg != 0.0 and not config.return_stokes:
@@ -157,6 +161,7 @@ DAH_PAPER_PRESCRIPTION: Mapping[str, object] = MappingProxyType({
     "include_intrashell_lines": False,
     "include_paschen_brackett_lines": False,
     "include_cyclotron_absorption": False,
+    "include_cyclotron_electron_motion": False,
 })
 
 
@@ -422,7 +427,8 @@ def _structure_request_config(config: DAHConfig, *, custom_surface_cells: bool) 
     options = dict(polarized_transfer="scalar-stokes-i", return_stokes=False, sky_position_angle_deg=0.,
                    include_finite_nuclear_mass=False, include_intrashell_lines=False,
                    balmer_line_broadening="zero_field_stark", motional_scale=1.0,
-                   include_paschen_brackett_lines=False, include_cyclotron_absorption=False)
+                   include_paschen_brackett_lines=False, include_cyclotron_absorption=False,
+                   include_cyclotron_electron_motion=False)
     if custom_surface_cells:
         # A supplied map replaces the built-in geometry controls. The actual
         # field distribution/weights/bounds are identified separately below.
@@ -555,6 +561,7 @@ def compute_dah(
         include_intrashell_lines=config.include_intrashell_lines,
         paschen_brackett_transitions=paschen_brackett,
         include_cyclotron_absorption=config.include_cyclotron_absorption,
+        include_cyclotron_electron_motion=config.include_cyclotron_electron_motion,
         line_regime="h2db" if strong else "linear-zeeman",
     )
     if not relax_atmosphere and initial_atmosphere is None:

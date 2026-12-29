@@ -158,6 +158,7 @@ bundled spectra.
 | `motional_scale` | `1.0` | Scales motional shifts and tabulated wavelength offsets. At `0`, components with a motional kernel use thermal Doppler profiles with their unperturbed strengths. For scales between `0` and `1`, blend the unperturbed Doppler and scaled tabulated profiles in proportion to the scale. Above `1`, keep the tabulated strengths. Used only with `"motional"`. |
 | `include_paschen_brackett_lines` | `False` | The H2db components of the Paschen and Brackett lines (lower level n=3, 4, upper n′ > n), which the field moves into 3400–8000 Å (at 150–320 MG mostly the q = +1 components). Each zero-field line (Tremblay–Bergeron Stark–Doppler opacity) is shared among its components with their Δm-resolved oscillator strengths E d from H2db and the LTE share of the lower substate among the n² substates of its shell, scaled by the local shell population as the Balmer lines are; unlike the Balmer route, lines are not renormalized to their zero-field strength. Reads `h2db_paschen_brackett_subset.npz` (β ≤ 0.25; transitions whose f reaches 10⁻³ inside 3400–8000 Å). The common table limit is about 1175 MG, or 1174 MG with `include_finite_nuclear_mass=True` because the position correction increases the lookup field. Widths are the zero-field Stark–Doppler profiles of the parent lines (no motional Stark broadening); same-shell n → n lines are not included. Synthesis only. |
 | `include_cyclotron_absorption` | `False` | Replaces the zero-field free–free and Thomson terms with the cold magneto-ionic response, including cyclotron absorption, scattering and dispersion. Applies during synthesis on the nonmagnetic DA structure. |
+| `include_cyclotron_electron_motion` | `False` | Gives the cyclotron resonance the polarization absorbed by electrons that move along the field ([Pavlov, Mitrofanov & Shibanov 1980](https://doi.org/10.1007/BF00642367), Eqs. 3–5, first order in v/c). Without it, every electron absorbs the polarization of an electron at rest, and the more transparent of the two wave modes is too transparent in the resonance: by a factor ((1 + 2cos²θ)/cos²θ)² at the line centre where collisions are rare, 11 at θ = 29° and 36 at 60° between ray and field. Acts through the polarization, so it needs `polarized_transfer="full-stokes-iquv"` to change a spectrum: scalar transfer sees only the total opacity, which moves by less than 1 %. Needs `include_cyclotron_absorption=True`. |
 
 ### Cyclotron synthesis
 
@@ -179,6 +180,13 @@ at each wavelength, projected into the outgoing polarization. This
 approximation omits the angular and polarization dependence of the incoming
 radiation and frequency redistribution. Treat inferred resonance-core
 amplitudes and polarizations as exploratory.
+
+With `include_cyclotron_electron_motion=True` the two wave modes agree with
+the hot-plasma dielectric tensor within 2 % up to two Doppler widths from the
+line centre, for rays at 15–82° to the field. Rays within a fraction of a
+degree of perpendicular are not covered: there the relativistic mass matters.
+The mean intensity in the scattering source still uses electrons at rest;
+their angle-averaged opacity differs by less than 1 %.
 
 `paper_dah_config(**parameters)` returns a `DAHConfig` with the zero-field
 EOS and H I bound–free opacity at all fields (`include_rwa_photoionization`,
