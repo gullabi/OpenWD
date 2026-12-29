@@ -120,6 +120,8 @@ class DAHConfig:
     # Magneto-ionic free electrons with the cyclotron resonance, in the synthesis only (opt-in;
     # restored from 4e73b43 without its mean-field structure).
     include_cyclotron_absorption: bool = False
+    # The polarization absorbed by electrons moving along the field, in the cyclotron resonance (opt-in).
+    include_cyclotron_electron_motion: bool = False
     # The Lyman components 1s0 -> n=2..4, in the synthesis and in a relaxed structure (opt-in).
     include_lyman_lines: bool = False
     # Opt-in: relax the structure with the magnetic opacities and EOS of a
@@ -129,6 +131,8 @@ class DAHConfig:
 
 
 def _validate_transfer_config(config: DAHConfig, *, custom_surface_cells: bool = False) -> None:
+    if config.include_cyclotron_electron_motion and not config.include_cyclotron_absorption:
+        raise ValueError("include_cyclotron_electron_motion requires include_cyclotron_absorption=True")
     if not np.isfinite(config.sky_position_angle_deg):
         raise ValueError("sky_position_angle_deg must be finite")
     if config.sky_position_angle_deg != 0.0 and not config.return_stokes:
@@ -164,6 +168,7 @@ DAH_PAPER_PRESCRIPTION: Mapping[str, object] = MappingProxyType({
     "include_intrashell_lines": False,
     "include_paschen_brackett_lines": False,
     "include_cyclotron_absorption": False,
+    "include_cyclotron_electron_motion": False,
     "include_lyman_lines": False,
 })
 
@@ -436,6 +441,7 @@ def _structure_request_config(config: DAHConfig, *, custom_surface_cells: bool) 
                    include_paschen_brackett_lines=False,
                    include_cyclotron_absorption=(config.include_cyclotron_absorption
                                                  and config.relaxed_structure_field_megagauss is not None),
+                   include_cyclotron_electron_motion=False,
                    include_lyman_lines=(config.include_lyman_lines
                                         and config.relaxed_structure_field_megagauss is not None))
     if custom_surface_cells:
@@ -578,6 +584,7 @@ def compute_dah(
         paschen_brackett_transitions=paschen_brackett,
         lyman_transitions=lyman,
         include_cyclotron_absorption=config.include_cyclotron_absorption,
+        include_cyclotron_electron_motion=config.include_cyclotron_electron_motion,
         line_regime="h2db" if strong else "linear-zeeman",
     )
     if not relax_atmosphere and initial_atmosphere is None:
