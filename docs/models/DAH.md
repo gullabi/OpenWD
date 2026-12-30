@@ -162,6 +162,7 @@ bundled spectra.
 | `include_lyman_lines` | `False` | The Lyman components 1s0 → n = 2, 3, 4 in a field, in the synthesis and in a relaxed structure. Energies are H2db stationary-state tracks (spin-down); the dipole strengths are computed by `tools/build_lyman_table.py` (infinite nuclear mass; energies agree with H2db within 1e-4 up to 650 MG and 8e-4 at 1000 MG for components with f > 10⁻³, Thomas–Reiche–Kuhn sums within 1e-8). Each component adds its Δm-resolved oscillator strength times the zero-field Stark–Doppler line opacity of its parent line, moved to its frequency. That kernel contains the linear Stark effect of the l-degenerate atom, so its wings are probably too broad where the field lifts the degeneracy. Quasi-molecular satellites and the neutral Lyman α wing are left out: their form in a field is unknown. Requires fields above 1 MG (`ValueError` otherwise). |
 | `relaxed_structure_field_megagauss` | `None` | Relax the temperature structure with the magnetic opacities of a uniform field of this strength (MG) and unknown direction instead of taking the nonmagnetic DA structure: magnetic EOS and RWA photoionization as switched on, isotropic mean of the Balmer components, Thomson scattering and the cyclotron resonance if `include_cyclotron_absorption=True`, Lyman components if `include_lyman_lines=True`. The Rosseland depth uses the same continuum. Transfer in the structure is unpolarized. Paschen, Brackett and n = 2 → 2 lines, the finite-mass positions and the motional kernel enter the synthesis only. At B → 0 its temperature at fixed column mass m is that of the nonmagnetic structure within 0.05 % for m > 2×10⁻⁵ g cm⁻² (τ_R ≳ 10⁻³) and 0.2 % for m > 5×10⁻⁸; above that the top layers are up to 8 % cooler (17 kK, log g 8.92). That remainder is the change of Balmer profile set, not the field: the relaxed structure uses the Kurucz–Griem kernels of the magnetic synthesis; with the nonmagnetic structure's Balmer lines kept, the difference vanishes. Part of a cooler top at high field may have the same origin. Because the structure is relaxed with unpolarized transfer, the emergent flux of a polarized synthesis on it need not equal σTeff⁴ exactly; check it where the flux level matters. One structure serves every surface cell of the call; a star with a wide field spread needs one call per field interval with `surface_cells`. |
 | `include_cyclotron_absorption` | `False` | Replaces the zero-field free–free and Thomson terms with the cold magneto-ionic response, including cyclotron absorption, scattering and dispersion. Applies during synthesis on the nonmagnetic DA structure; with `relaxed_structure_field_megagauss` also in the structure. |
+| `include_cyclotron_electron_motion` | `False` | Gives the cyclotron resonance the polarization absorbed by electrons that move along the field ([Pavlov, Mitrofanov & Shibanov 1980](https://doi.org/10.1007/BF00642367), Eqs. 3–5, first order in v/c). Without it, every electron absorbs the polarization of an electron at rest, and the more transparent of the two wave modes is too transparent in the resonance: by a factor ((1 + 2cos²θ)/cos²θ)² at the line centre where collisions are rare, 11 at θ = 29° and 36 at 60° between ray and field. Acts through the polarization, so it needs `polarized_transfer="full-stokes-iquv"` to change a spectrum: scalar transfer sees only the total opacity, which moves by less than 1 %. Needs `include_cyclotron_absorption=True`. |
 
 ### Cyclotron synthesis
 
@@ -183,6 +184,13 @@ at each wavelength, projected into the outgoing polarization. This
 approximation omits the angular and polarization dependence of the incoming
 radiation and frequency redistribution. Treat inferred resonance-core
 amplitudes and polarizations as exploratory.
+
+With `include_cyclotron_electron_motion=True` the two wave modes agree with
+the hot-plasma dielectric tensor within 2 % up to two Doppler widths from the
+line centre, for rays at 15–82° to the field. Rays within a fraction of a
+degree of perpendicular are not covered: there the relativistic mass matters.
+The mean intensity in the scattering source still uses electrons at rest;
+their angle-averaged opacity differs by less than 1 %.
 
 `paper_dah_config(**parameters)` returns a `DAHConfig` with the zero-field
 EOS and H I bound–free opacity at all fields (`include_rwa_photoionization`,
